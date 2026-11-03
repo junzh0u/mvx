@@ -143,6 +143,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                     .bold()
                     .to_string(),
             );
+            ctx.status.idle();
             std::process::exit(130);
         }
 
@@ -216,6 +217,7 @@ mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         merge_or_copy(src, dest, |_| {}, &ctx).map(|(msg, _)| msg)
     }
@@ -482,6 +484,7 @@ mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         let (msg, stats) = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap();
 
@@ -514,6 +517,7 @@ mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         let (_, stats) = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap();
 

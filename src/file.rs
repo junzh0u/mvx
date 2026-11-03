@@ -184,6 +184,7 @@ mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         move_or_copy(src, dest, |_| {}, &ctx).map(|(msg, _)| msg)
     }
@@ -202,6 +203,7 @@ mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         move_or_copy(src, dest, |_| {}, &ctx).map(|(msg, _)| msg)
     }

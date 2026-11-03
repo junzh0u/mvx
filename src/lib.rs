@@ -8,6 +8,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 mod dir;
 mod file;
+mod status;
+
+pub use status::Status;
 
 #[derive(Debug, Clone, Copy)]
 pub enum SourceKind {
@@ -102,6 +105,7 @@ pub struct Ctx<'a> {
     pub batch_size: usize,
     pub mp: &'a indicatif::MultiProgress,
     pub ctrlc: &'a AtomicBool,
+    pub status: &'a Status,
 }
 
 impl Ctx<'_> {
@@ -271,11 +275,13 @@ fn process_source(
     batch_pb: &indicatif::ProgressBar,
     base: u64,
     sized: bool,
+    total: u64,
     ctx: &Ctx,
 ) -> anyhow::Result<(String, TransferStats)> {
     let progress = move |bytes: u64| {
         if sized {
             batch_pb.set_position(base + bytes);
+            ctx.status.progress(base + bytes, total);
         }
     };
     if src.is_file() {
@@ -321,6 +327,15 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
     }
 
     let n = srcs.len();
+    let status_msg = |i: usize| {
+        let msg = message_with_arrow(srcs[i], dest, ctx.moc, false);
+        if n > 1 {
+            format!("[{}/{n}] {msg}", i + 1)
+        } else {
+            msg
+        }
+    };
+    ctx.status.working(&status_msg(0));
     let sizes: Vec<u64> = srcs
         .iter()
         .map(|s| {
@@ -329,9 +344,9 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
             if skip { 0 } else { source_size(s) }
         })
         .collect();
+    let total: u64 = sizes.iter().sum();
     let batch_pb = if n > 1 {
-        ctx.mp
-            .add(bytes_progress_bar(sizes.iter().sum(), "blue", ctx.moc))
+        ctx.mp.add(bytes_progress_bar(total, "blue", ctx.moc))
     } else {
         indicatif::ProgressBar::hidden()
     };
@@ -345,8 +360,10 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
                 "{FAIL_MARK} Cancelled: {}",
                 message_with_arrow(src, dest, ctx.moc, true)
             );
+            ctx.status.idle();
             std::process::exit(130);
         }
+        ctx.status.working(&status_msg(i));
 
         let up_next = srcs
             .get(i + 1)
@@ -360,21 +377,21 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
             .unwrap_or_default();
         batch_pb.set_message(format!("[{}/{}]{up_next}", i + 1, n));
 
-        let (msg, stats) = process_source(src, dest, &batch_pb, cumulative, sizes[i] > 0, ctx)
-            .with_context(|| message_with_arrow(src, dest, ctx.moc, false))?;
+        let (msg, stats) =
+            process_source(src, dest, &batch_pb, cumulative, sizes[i] > 0, total, ctx)
+                .with_context(|| message_with_arrow(src, dest, ctx.moc, false))?;
         batch_stats += stats;
 
         cumulative += sizes[i];
         batch_pb.set_position(cumulative);
+        ctx.status.progress(cumulative, total);
         ctx.mp.println(msg)?;
     }
     batch_pb.finish_and_clear();
 
-    batch_pb.println(format!(
-        "{} {}",
-        kind.done_arrow(),
-        ctx.done_stats(kind, batch_stats, batch_timer.elapsed()),
-    ));
+    let summary = ctx.done_stats(kind, batch_stats, batch_timer.elapsed());
+    ctx.status.done(&summary);
+    batch_pb.println(format!("{} {summary}", kind.done_arrow()));
 
     Ok(String::new())
 }
@@ -382,13 +399,14 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
 /// # Errors
 ///
 /// Will return `Err` if can not register Ctrl-C handler.
-pub fn ctrlc_flag() -> anyhow::Result<Arc<AtomicBool>> {
+pub fn ctrlc_flag(status: Arc<Status>) -> anyhow::Result<Arc<AtomicBool>> {
     let flag = Arc::new(AtomicBool::new(false));
     let flag_clone = Arc::clone(&flag);
     let already_pressed = AtomicBool::new(false);
     ctrlc::set_handler(move || {
         if already_pressed.swap(true, Ordering::Relaxed) {
             log::warn!("{FAIL_MARK} Ctrl-C again, force exiting...");
+            status.idle();
             // Use _exit() to terminate immediately without running atexit handlers
             // or destructors, which can deadlock (e.g. indicatif's render thread).
             unsafe { libc::_exit(130) };
@@ -657,8 +675,64 @@ pub(crate) mod tests {
             batch_size: srcs.as_ref().len(),
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         run_batch(srcs, dest, &ctx)
+    }
+
+    #[test]
+    fn run_batch_reports_status() {
+        use base64::Engine;
+        let work_dir = tempdir().unwrap();
+        let src_paths = vec![
+            create_temp_file(work_dir.path(), "a", "aaaa"),
+            create_temp_file(work_dir.path(), "b", "bbbb"),
+        ];
+        let dest_dir = work_dir.path().join("dest/");
+        let (status, read) = crate::status::tests::file_status("cpx");
+        let mp = hidden_multi_progress();
+        let ctrlc = noop_ctrlc();
+        let ctx = Ctx {
+            moc: MoveOrCopy::Copy,
+            force: false,
+            dry_run: false,
+            batch_size: 2,
+            mp: &mp,
+            ctrlc: &ctrlc,
+            status: &status,
+        };
+        run_batch(&src_paths, &dest_dir, &ctx).unwrap();
+
+        let b64 = |s: &str| base64::engine::general_purpose::STANDARD.encode(s);
+        let reports = read();
+        let reports: Vec<_> = reports.split_terminator("\x1b\\").collect();
+        let first_msg = b64(&format!(
+            "[1/2] {}",
+            message_with_arrow(&src_paths[0], &dest_dir, MoveOrCopy::Copy, false)
+        ));
+        assert_eq!(
+            reports[0],
+            format!("\x1b]7501;state=working:app=cpx:msg={first_msg}")
+        );
+        assert!(
+            reports
+                .iter()
+                .any(|r| r.contains("state=working:progress=100:"))
+        );
+        let done_msg = reports
+            .last()
+            .unwrap()
+            .strip_prefix("\x1b]7501;state=done:app=cpx:msg=")
+            .unwrap();
+        let done_msg = base64::engine::general_purpose::STANDARD
+            .decode(done_msg)
+            .unwrap();
+        let done_msg = String::from_utf8(done_msg).unwrap();
+        // Buffered copy or, on APFS/Btrfs, reflink
+        assert!(
+            done_msg.starts_with("Copied 8 B") || done_msg.starts_with("Reflinked 2 files"),
+            "{done_msg}"
+        );
     }
 
     #[test]
@@ -860,6 +934,7 @@ pub(crate) mod tests {
             batch_size: 1,
             mp: &mp,
             ctrlc: &ctrlc,
+            status: &crate::Status::disabled(),
         };
         run_batch([&src_path], &dest_path, &ctx).unwrap();
 

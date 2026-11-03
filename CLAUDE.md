@@ -38,6 +38,7 @@ src/
 ├── lib.rs          # Core orchestration: run_batch(), logging, Ctrl-C handling
 ├── file.rs         # Single file operations with rename/reflink fast paths
 ├── dir.rs          # Directory merging with recursive file collection
+├── status.rs       # OSC 7501 program status reports to the terminal
 └── bin/
     ├── mvx.rs      # Move binary (thin CLI wrapper)
     └── cpx.rs      # Copy binary (thin CLI wrapper)
@@ -51,8 +52,9 @@ src/
 - **Directory merging**: `dir::merge_or_copy()` walks directories via recursive DFS, sorted entries per level, preserves unique destination files
 - **Source validation**: `validate_sources()` rejects mixed file/dir sources and returns `SourceKind` (File or Dir)
 - **Progress tracking**: `indicatif::MultiProgress` passed through call stack; hidden draw target in quiet mode
-- **Ctrl-C handling**: `AtomicBool` checked between operations; exit code 130
-- **Context struct**: `Ctx<'a>` bundles session state (`moc`, `force`, `dry_run`, `mp`, `ctrlc`) and is threaded through the call stack
+- **Ctrl-C handling**: `AtomicBool` checked between operations; exit code 130, reporting `idle` status first
+- **Program status**: `Status` reports `working` (with batch progress %), `done`, `error` or `idle` as OSC 7501 to `/dev/tty`; silent without a tty or with `NO_PROGRAM_STATUS`. Tests use `Status::disabled()`
+- **Context struct**: `Ctx<'a>` bundles session state (`moc`, `force`, `dry_run`, `mp`, `ctrlc`, `status`) and is threaded through the call stack
 
 ### Module Responsibilities
 

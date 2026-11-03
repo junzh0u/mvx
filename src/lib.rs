@@ -428,7 +428,7 @@ fn item_progress_bar<Src: AsRef<Path>, Dest: AsRef<Path>>(
 
 fn source_size(src: &Path) -> u64 {
     if src.is_file() {
-        std::fs::metadata(src).map(|m| m.len()).unwrap_or(0)
+        std::fs::metadata(src).map_or(0, |m| m.len())
     } else {
         dir::collect_total_size(src)
     }
@@ -829,7 +829,7 @@ pub(crate) mod tests {
             .filter_map(|_| tempdir().ok())
             .collect::<Vec<tempfile::TempDir>>();
         let src_rel_paths = (0..src_num)
-            .map(|i| format! {"nested{i}/file{i}"})
+            .map(|i| format!("nested{i}/file{i}"))
             .collect::<Vec<String>>();
         (0..src_num).for_each(|i| {
             create_temp_file(&src_dirs[i], &src_rel_paths[i], &format!("content{i}"));

@@ -152,7 +152,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                 let _ = fs::remove_dir(&entry);
             }
         } else {
-            let file_size = fs::metadata(&entry).map(|m| m.len()).unwrap_or(0);
+            let file_size = fs::metadata(&entry).map_or(0, |m| m.len());
             let init_pos = pb.position();
             let (msg, file_stats) = crate::file::move_or_copy(
                 &entry,
@@ -186,7 +186,7 @@ pub(crate) fn collect_total_size(dir: &Path) -> u64 {
             if path.is_dir() {
                 collect_total_size(&path)
             } else {
-                fs::metadata(&path).map(|m| m.len()).unwrap_or(0)
+                fs::metadata(&path).map_or(0, |m| m.len())
             }
         })
         .sum()

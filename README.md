@@ -70,10 +70,6 @@ Same-device moves use `rename` (instant). Same-filesystem copies use `reflink` (
 
 Press Ctrl+C once to finish the current file and stop. Press again to force exit immediately.
 
-### Terminal Status
-
-On a terminal, `mvx` and `cpx` report their state as OSC 7501, the [Program Status Protocol](https://www.superlogical.com/rex/docs/build/program-status.md), so terminals that speak it (such as Rex) can show it: working with the current item and percentage done, then done with the summary, error with the reason, or idle when interrupted with Ctrl+C. Reports go to `/dev/tty`, never stdout or stderr, and terminals without support ignore them. Set `NO_PROGRAM_STATUS=1` to turn them off.
-
 ## Examples
 
 ```bash

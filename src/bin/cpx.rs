@@ -27,8 +27,7 @@ pub struct Cli {
 fn main() {
     let cli = Cli::parse();
     let mp = mvx::init_logging(cli.verbosity.log_level_filter());
-    let status = std::sync::Arc::new(mvx::Status::new("cpx"));
-    let ctrlc = mvx::ctrlc_flag(status.clone()).unwrap();
+    let ctrlc = mvx::ctrlc_flag().unwrap();
     log::trace!("{cli:?}");
 
     let ctx = mvx::Ctx {
@@ -38,10 +37,8 @@ fn main() {
         batch_size: cli.srcs.len(),
         mp: &mp,
         ctrlc: &ctrlc,
-        status: &status,
     };
     if let Err(e) = mvx::run_batch(&cli.srcs, &cli.dest, &ctx) {
-        status.error(&format!("{e:#}"));
         eprintln!("{} {:?}", mvx::FAIL_MARK.red().bold(), e);
         std::process::exit(1);
     }

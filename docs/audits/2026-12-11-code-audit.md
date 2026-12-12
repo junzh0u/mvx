@@ -51,7 +51,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `validate_sources` creates the destination for multiple sources (`src/lib.rs:250`) and runs before the dry-run check (`src/lib.rs:311`).
 - Repro: `mvx -n a b newdest` creates `newdest`.
 - Fix: only validate in `validate_sources`, and create the destination after the dry-run check.
-- Status: open.
+- Status: fixed. `validate_sources` only validates, and also rejects an existing non-directory destination up front; `run_batch` creates the destination after the dry-run check.
 
 ### 7. An interrupted copy leaves a truncated destination file
 

@@ -247,14 +247,17 @@ fn validate_sources(srcs: &[&Path], dest: &Path) -> anyhow::Result<SourceKind> {
             all_files || all_dirs,
             "When there are multiple sources, they must be all files or all directories.",
         );
+        // run_batch creates a missing destination once past the dry-run check.
         if !dest.is_dir() {
-            if all_dirs || dest.to_string_lossy().ends_with('/') {
-                std::fs::create_dir_all(dest)?;
-            } else {
-                bail!(
-                    "When there are multiple file sources, the destination must be a directory or end with '/'."
-                );
-            }
+            ensure!(
+                all_dirs || dest.to_string_lossy().ends_with('/'),
+                "When there are multiple file sources, the destination must be a directory or end with '/'."
+            );
+            ensure!(
+                !dest.exists(),
+                "Destination '{}' exists and is not a directory",
+                dest.display()
+            );
         }
     }
 
@@ -321,6 +324,10 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
     }
 
     let n = srcs.len();
+    if n > 1 && !dest.is_dir() {
+        std::fs::create_dir_all(dest)
+            .with_context(|| format!("creating destination directory '{}'", dest.display()))?;
+    }
     let sizes: Vec<u64> = srcs
         .iter()
         .map(|s| {
@@ -871,6 +878,52 @@ pub(crate) mod tests {
             !dest_path.exists(),
             "Dest should not be created in dry-run mode"
         );
+    }
+
+    #[test]
+    fn dry_run_with_multiple_sources_does_not_create_dest() {
+        let work_dir = tempdir().unwrap();
+        let src_dirs = [work_dir.path().join("a"), work_dir.path().join("b")];
+        for (i, src_dir) in src_dirs.iter().enumerate() {
+            create_temp_file(src_dir, "file", &format!("content{i}"));
+        }
+        let dest_dir = work_dir.path().join("dest");
+
+        let mp = hidden_multi_progress();
+        let ctrlc = noop_ctrlc();
+        let ctx = Ctx {
+            moc: MoveOrCopy::Move,
+            force: false,
+            dry_run: true,
+            batch_size: src_dirs.len(),
+            mp: &mp,
+            ctrlc: &ctrlc,
+        };
+        run_batch(&src_dirs, &dest_dir, &ctx).unwrap();
+
+        assert!(
+            !dest_dir.exists(),
+            "Dest should not be created in dry-run mode"
+        );
+        for src_dir in &src_dirs {
+            assert!(src_dir.join("file").exists());
+        }
+    }
+
+    #[test]
+    fn move_multiple_dirs_fails_when_dest_is_a_file() {
+        let work_dir = tempdir().unwrap();
+        let src_dirs = [work_dir.path().join("a"), work_dir.path().join("b")];
+        for src_dir in &src_dirs {
+            create_temp_file(src_dir, "file", "content");
+        }
+        let dest = create_temp_file(work_dir.path(), "dest", "existing");
+
+        assert_error_with_msg(
+            _run_batch(&src_dirs, &dest, MoveOrCopy::Move, false),
+            "exists and is not a directory",
+        );
+        assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
     }
 
     #[test]

@@ -7,7 +7,6 @@ Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit
 - Stop directory merges from following symlinks, and handle broken symlinks and special files without aborting the merge (#3).
 - Transfer merge entries to their exact counterpart path and report file/folder conflicts (#4).
 - Reject a destination that is the source directory or lies inside it (#5).
-- Keep dry run from creating the destination (#6).
 - Preserve permissions and times on cross-device moves and fallback copies (#8).
 - Fix the same-device check for relative destinations whose parent is the current directory (#9).
 - Fall back to a buffered copy on any reflink error (#10).

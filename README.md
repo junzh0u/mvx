@@ -50,6 +50,10 @@ All sources must be the same kind (all files or all directories).
 | Dirs | Error | Merges each into dir | Creates dir, merges each | Creates dir, merges each |
 | Mixed | Error | Error | Error | Error |
 
+### Symlinks and special files
+
+Inside a source directory, symlinks are moved or copied as links and never followed, so a merge never reaches outside the source tree. FIFOs, sockets and device nodes are moved by rename; they are skipped with a warning when copying, or when moving across filesystems. An existing symlink at the destination, even a dangling one, is replaced only with `-f`.
+
 ## Features
 
 ### Progress Bars

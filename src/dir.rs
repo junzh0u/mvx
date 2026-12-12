@@ -174,15 +174,14 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
     let mut entries: Vec<_> = fs::read_dir(src)
         .with_context(|| format!("reading directory '{}'", src.display()))?
         .filter_map(Result::ok)
-        .map(|e| e.path())
         .collect();
-    entries.sort();
+    entries.sort_by_key(fs::DirEntry::file_name);
 
     let mut stats = TransferStats::default();
     let mut msgs: Vec<String> = Vec::new();
     for entry in entries {
-        let name = entry.file_name().unwrap();
-        let dest_entry = dest.join(name);
+        let path = entry.path();
+        let dest_entry = dest.join(entry.file_name());
 
         if ctx.ctrlc.load(Ordering::Relaxed) {
             for msg in &msgs {
@@ -190,7 +189,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             }
             log::error!(
                 "{FAIL_MARK} Cancelled: {}",
-                message_with_arrow(&entry, &dest_entry, ctx.moc, true)
+                message_with_arrow(&path, &dest_entry, ctx.moc, true)
             );
             pb.abandon_with_message(
                 format!("{FAIL_MARK} {}", pb.message())
@@ -201,16 +200,20 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             std::process::exit(130);
         }
 
-        if entry.is_dir() {
-            stats += merge_or_copy_recursive(&entry, &dest_entry, ctx, pb, batch_cb)?;
+        // The entry's own type: symlinks are transferred as links, never followed.
+        let file_type = entry
+            .file_type()
+            .with_context(|| format!("reading file type of '{}'", path.display()))?;
+        if file_type.is_dir() {
+            stats += merge_or_copy_recursive(&path, &dest_entry, ctx, pb, batch_cb)?;
             if matches!(ctx.moc, MoveOrCopy::Move) {
-                let _ = fs::remove_dir(&entry);
+                let _ = fs::remove_dir(&path);
             }
-        } else {
-            let file_size = fs::metadata(&entry).map_or(0, |m| m.len());
+        } else if file_type.is_file() {
+            let file_size = entry.metadata().map_or(0, |m| m.len());
             let init_pos = pb.position();
             let (msg, file_stats) = crate::file::transfer(
-                &entry,
+                &path,
                 &dest_entry,
                 |copied_bytes: u64| {
                     pb.set_position(init_pos + copied_bytes);
@@ -218,7 +221,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                 },
                 ctx,
             )
-            .with_context(|| message_with_arrow(&entry, &dest_entry, ctx.moc, false))?;
+            .with_context(|| message_with_arrow(&path, &dest_entry, ctx.moc, false))?;
             // Snap to correct position after completion (handles fast-path
             // where rename/reflink succeeds without calling progress_cb).
             let final_pos = init_pos + file_size;
@@ -226,23 +229,26 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             batch_cb(final_pos);
             stats += file_stats;
             msgs.push(msg);
+        } else {
+            let (msg, entry_stats) = crate::file::transfer_link_or_special(&path, &dest_entry, ctx)
+                .with_context(|| message_with_arrow(&path, &dest_entry, ctx.moc, false))?;
+            stats += entry_stats;
+            msgs.push(msg);
         }
     }
     Ok(stats)
 }
 
+/// Total size of the regular files under `dir`, without following symlinks.
 pub(crate) fn collect_total_size(dir: &Path) -> u64 {
     fs::read_dir(dir)
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .map(|e| e.path())
-        .map(|path| {
-            if path.is_dir() {
-                collect_total_size(&path)
-            } else {
-                fs::metadata(&path).map_or(0, |m| m.len())
-            }
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => collect_total_size(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
         })
         .sum()
 }
@@ -254,6 +260,7 @@ mod tests {
         assert_error_with_msg, assert_file_copied, assert_file_moved, create_temp_file,
         hidden_multi_progress, noop_ctrlc,
     };
+    use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
     fn _merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>>(
@@ -678,5 +685,107 @@ mod tests {
 
         assert!(dest_dir.path().join("empty_dir").is_dir());
         assert!(src_dir.path().join("empty_dir").is_dir());
+    }
+
+    fn is_symlink(path: &Path) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+    }
+
+    #[test]
+    fn merge_does_not_follow_symlinked_dir_out_of_source_tree() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let work_dir = tempdir().unwrap();
+            let outside = create_temp_file(work_dir.path(), "outside/data", "precious");
+            let src_dir = work_dir.path().join("src");
+            fs::create_dir(&src_dir).unwrap();
+            symlink("../outside", src_dir.join("linked")).unwrap();
+            let dest_dir = work_dir.path().join("dest");
+            create_temp_file(&dest_dir, "linked/existing", "from dest");
+
+            assert_error_with_msg(
+                _merge_or_copy(&src_dir, &dest_dir, moc, true),
+                "already exists and is not a file",
+            );
+            assert_eq!(fs::read_to_string(&outside).unwrap(), "precious");
+            assert!(!dest_dir.join("linked/data").exists());
+            assert!(is_symlink(&src_dir.join("linked")));
+        }
+    }
+
+    #[test]
+    fn merge_transfers_symlinks_as_links() {
+        let links = [
+            ("dangling", "/nonexistent/target"),
+            ("loop", "."),
+            ("sub/to_file", "file"),
+        ];
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let src_dir = tempdir().unwrap();
+            create_temp_file(src_dir.path(), "file", "content");
+            create_temp_file(src_dir.path(), "sub/file", "content");
+            for (name, target) in links {
+                symlink(target, src_dir.path().join(name)).unwrap();
+            }
+            // An existing dest makes the merge visit entries one by one.
+            let dest_dir = tempdir().unwrap();
+
+            _merge_or_copy(&src_dir, &dest_dir, moc, false).unwrap();
+            for (name, target) in links {
+                let dest_link = dest_dir.path().join(name);
+                assert!(is_symlink(&dest_link), "{name} should be a symlink");
+                assert_eq!(fs::read_link(&dest_link).unwrap(), Path::new(target));
+                let src_kept = is_symlink(&src_dir.path().join(name));
+                assert_eq!(src_kept, matches!(moc, MoveOrCopy::Copy));
+            }
+            assert!(dest_dir.path().join("file").is_file());
+        }
+    }
+
+    #[test]
+    fn merge_refuses_to_replace_dangling_dest_symlink_without_force() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let src_dir = tempdir().unwrap();
+            create_temp_file(src_dir.path(), "a", "content");
+            let dest_dir = tempdir().unwrap();
+            symlink("/nonexistent", dest_dir.path().join("a")).unwrap();
+
+            assert_error_with_msg(
+                _merge_or_copy(&src_dir, &dest_dir, moc, false),
+                "already exists (use -f to overwrite)",
+            );
+            assert!(is_symlink(&dest_dir.path().join("a")));
+        }
+    }
+
+    #[test]
+    fn merge_moves_special_files_and_copy_skips_them() {
+        use std::os::unix::fs::FileTypeExt;
+        let src_dir = tempdir().unwrap();
+        create_temp_file(src_dir.path(), "file", "content");
+        let _listener =
+            std::os::unix::net::UnixListener::bind(src_dir.path().join("sock")).unwrap();
+
+        let copy_dest = tempdir().unwrap();
+        _merge_or_copy(&src_dir, &copy_dest, MoveOrCopy::Copy, false).unwrap();
+        assert_file_copied(src_dir.path().join("file"), copy_dest.path().join("file"));
+        assert!(fs::symlink_metadata(copy_dest.path().join("sock")).is_err());
+
+        let move_dest = tempdir().unwrap();
+        _merge_or_copy(&src_dir, &move_dest, MoveOrCopy::Move, false).unwrap();
+        let moved = fs::symlink_metadata(move_dest.path().join("sock")).unwrap();
+        assert!(moved.file_type().is_socket());
+        assert!(!src_dir.path().exists());
+    }
+
+    #[test]
+    fn collect_total_size_does_not_follow_symlinks() {
+        let dir = tempdir().unwrap();
+        create_temp_file(dir.path(), "file", "abc");
+        let outside = tempdir().unwrap();
+        let big = create_temp_file(outside.path(), "big", "0123456789");
+        symlink(outside.path(), dir.path().join("dir_link")).unwrap();
+        symlink(&big, dir.path().join("file_link")).unwrap();
+
+        assert_eq!(collect_total_size(dir.path()), 3);
     }
 }

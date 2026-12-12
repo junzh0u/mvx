@@ -30,7 +30,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Repro: `src/` holds `linked -> ../outside`, and `dest/` already has `linked/`. `mvx src dest` empties `outside/`, a directory outside the source tree, leaves the symlink and `src/` behind, and reports success. A copy follows the links too, including link cycles.
 - Related: a broken symlink, FIFO or socket in the tree falls through to `file::move_or_copy`, which rejects anything that isn't a regular file, so the merge stops half-done. Repro: `s2/sub/link -> /nonexistent`; `mvx s2 t2` moves `s2/a`, then fails with "Source 's2/sub/link' does not exist".
 - Fix: decide on file type without following links. Move or recreate a symlink itself instead of following it; rename FIFOs, sockets and device nodes, or skip them with a warning where a rename can't work.
-- Status: open.
+- Status: fixed. Merges and `collect_total_size` use each entry's own file type. `file::transfer_link_or_special` renames a symlink or special file on a move; across devices, and when copying, it recreates a symlink with the same target and skips a special file with a warning. Destination checks also count a dangling symlink at the destination as existing, so it is replaced only with `-f`. Symlinks named on the command line are unchanged (#13).
 
 ### 4. A merge puts a source file inside a destination folder of the same name
 

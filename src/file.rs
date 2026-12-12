@@ -1,4 +1,6 @@
-use crate::{Ctx, MoveOrCopy, SourceKind, TransferStats, item_progress_bar, message_with_arrow};
+use crate::{
+    Ctx, FAIL_MARK, MoveOrCopy, SourceKind, TransferStats, item_progress_bar, message_with_arrow,
+};
 use anyhow::{bail, ensure};
 use std::{
     fs,
@@ -37,7 +39,8 @@ pub(crate) fn transfer<F: Fn(u64)>(
         ctx.moc,
         ctx.force,
     );
-    check_dest(src, dest, ctx.force)?;
+    let src_meta = fs::metadata(src)?;
+    check_dest(src, &src_meta, dest, ctx.force)?;
 
     let timer = std::time::Instant::now();
     if let Some(dest_parent) = dest.parent() {
@@ -89,7 +92,7 @@ pub(crate) fn transfer<F: Fn(u64)>(
         Err(e) => bail!(e),
     }
 
-    let file_size = fs::metadata(src)?.len();
+    let file_size = src_meta.len();
     let pb_bytes = ctx.mp.add(item_progress_bar(file_size, src, dest, ctx.moc));
 
     write_via_temp(dest, |tmp| buffered_copy(src, tmp, &pb_bytes, &progress_cb))?;
@@ -108,6 +111,63 @@ pub(crate) fn transfer<F: Fn(u64)>(
         ctx.done_message(SourceKind::File, stats, timer.elapsed(), src, dest),
         stats,
     ))
+}
+
+/// Move or copy a symlink, FIFO, socket or device node found inside a source directory
+/// to exactly `dest`, without following it. A move renames the entry itself. Across
+/// devices, and when copying, a symlink is recreated with the same target; other special
+/// files can't be, so they are skipped with a warning.
+pub(crate) fn transfer_link_or_special(
+    src: &Path,
+    dest: &Path,
+    ctx: &Ctx,
+) -> anyhow::Result<(String, TransferStats)> {
+    log::trace!(
+        "transfer_link_or_special('{}', '{}', {:?}, force={})",
+        src.display(),
+        dest.display(),
+        ctx.moc,
+        ctx.force,
+    );
+    let src_meta = fs::symlink_metadata(src)?;
+    check_dest(src, &src_meta, dest, ctx.force)?;
+    let done = |label: &str| {
+        let detail = format!("{label}: {}", message_with_arrow(src, dest, ctx.moc, true));
+        format!(
+            "{} {}",
+            SourceKind::File.done_arrow(),
+            ctx.maybe_dim(detail)
+        )
+    };
+
+    if matches!(ctx.moc, MoveOrCopy::Move) {
+        match fs::rename(src, dest) {
+            Ok(()) => {
+                let stats = TransferStats {
+                    fast_path_file_count: 1,
+                    ..TransferStats::default()
+                };
+                return Ok((done("Renamed"), stats));
+            }
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
+            Err(e) => bail!(e),
+        }
+    }
+
+    if src_meta.is_symlink() {
+        let target = fs::read_link(src)?;
+        write_via_temp(dest, |tmp| std::os::unix::fs::symlink(&target, tmp))?;
+        if matches!(ctx.moc, MoveOrCopy::Move) {
+            fs::remove_file(src)?;
+        }
+        return Ok((done("Linked"), TransferStats::default()));
+    }
+
+    log::warn!(
+        "{FAIL_MARK} Skipped special file '{}': it can only be moved by a rename within one filesystem",
+        src.display()
+    );
+    Ok((done("Skipped"), TransferStats::default()))
 }
 
 fn buffered_copy<F: Fn(u64)>(
@@ -224,36 +284,43 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
     Ok(dest)
 }
 
-/// Fail unless `dest` is free, or is a file other than `src` that `force` allows to be
-/// replaced.
-fn check_dest(src: &Path, dest: &Path, force: bool) -> anyhow::Result<()> {
-    if dest.exists() {
-        ensure!(
-            dest.is_file(),
-            "Destination '{}' already exists and is not a file",
-            dest.display()
-        );
-        ensure!(
-            !same_file(src, dest)?,
-            "'{}' and '{}' are the same file",
-            src.display(),
-            dest.display()
-        );
-        ensure!(
-            force,
-            "Destination '{}' already exists (use -f to overwrite)",
-            dest.display()
-        );
+/// Fail unless `dest` is free, or is something other than a directory or `src` itself
+/// that `force` allows to be replaced. A symlink at `dest` counts as existing even when
+/// it dangles. `src_meta` describes `src` as the caller transfers it: followed for a
+/// regular file, the entry itself for a symlink or special file.
+fn check_dest(src: &Path, src_meta: &fs::Metadata, dest: &Path, force: bool) -> anyhow::Result<()> {
+    if fs::symlink_metadata(dest).is_err() {
+        return Ok(());
     }
+    ensure!(
+        !dest.is_dir(),
+        "Destination '{}' already exists and is not a file",
+        dest.display()
+    );
+    ensure!(
+        !same_file(src_meta, dest),
+        "'{}' and '{}' are the same file",
+        src.display(),
+        dest.display()
+    );
+    ensure!(
+        force,
+        "Destination '{}' already exists (use -f to overwrite)",
+        dest.display()
+    );
     Ok(())
 }
 
-/// Whether `a` and `b` name the same file (device and inode): one path given twice, or
-/// two hard links.
-fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+/// Whether `dest` is the file `src_meta` describes (same device and inode): one path
+/// given twice, or two hard links. `dest` is followed only when `src_meta` was.
+fn same_file(src_meta: &fs::Metadata, dest: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
-    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
-    Ok(a.dev() == b.dev() && a.ino() == b.ino())
+    let dest_meta = if src_meta.is_symlink() {
+        fs::symlink_metadata(dest)
+    } else {
+        fs::metadata(dest)
+    };
+    dest_meta.is_ok_and(|d| d.dev() == src_meta.dev() && d.ino() == src_meta.ino())
 }
 
 #[cfg(test)]

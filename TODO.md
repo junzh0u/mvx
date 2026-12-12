@@ -2,7 +2,6 @@
 
 Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit.md); the numbers refer to its sections.
 
-- Stop directory merges from following symlinks, and handle broken symlinks and special files without aborting the merge (#3).
 - Preserve permissions and times on cross-device moves and fallback copies (#8).
 - Fix the same-device check for relative destinations whose parent is the current directory (#9).
 - Fall back to a buffered copy on any reflink error (#10).

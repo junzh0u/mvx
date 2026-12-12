@@ -9,7 +9,6 @@ Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit
 - Decide whether completion messages should print when stderr isn't a terminal (#12).
 - Settle and document how symlinks named on the command line are handled (#13).
 - Add a test switch that forces the buffered-copy fallback (I1).
-- Move `serial_test` to dev-dependencies; consider `reflink-copy` and dropping `chrono` (I2).
 - Remove redundant tree walks and status calls (I3).
 - Return a cancellation error instead of exiting from the library; tidy `run_batch`'s return type and the duplicated binaries (I4).
 - Run pedantic clippy and a macOS test job in CI; ship an `aarch64-apple-darwin` binary (I5).

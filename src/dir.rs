@@ -140,7 +140,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             fs::create_dir_all(parent)
                 .with_context(|| format!("creating parent directory '{}'", parent.display()))?;
         }
-        match fs::rename(src, dest) {
+        match crate::rename(src, dest) {
             Ok(()) => {
                 if !pb.is_hidden() {
                     pb.inc(collect_total_size(dest));
@@ -258,7 +258,7 @@ mod tests {
     use super::*;
     use crate::tests::{
         assert_error_with_msg, assert_file_copied, assert_file_moved, create_temp_file,
-        hidden_multi_progress, noop_ctrlc,
+        entry_names, fail_fast_paths, hidden_multi_progress, noop_ctrlc,
     };
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
@@ -787,5 +787,71 @@ mod tests {
         symlink(&big, dir.path().join("file_link")).unwrap();
 
         assert_eq!(collect_total_size(dir.path()), 3);
+    }
+
+    fn merge_with_stats(src: &Path, dest: &Path, moc: MoveOrCopy) -> anyhow::Result<TransferStats> {
+        let mp = hidden_multi_progress();
+        let ctrlc = noop_ctrlc();
+        let ctx = Ctx {
+            moc,
+            force: false,
+            dry_run: false,
+            batch_size: 1,
+            mp: &mp,
+            ctrlc: &ctrlc,
+        };
+        merge_or_copy(src, dest, |_| {}, &ctx).map(|(_, stats)| stats)
+    }
+
+    #[test]
+    fn move_dir_across_devices_copies_every_file_and_removes_source() {
+        let _cross_device = fail_fast_paths(libc::EXDEV);
+        let src_dir = tempdir().unwrap();
+        let rel_paths = ["file1", "sub/file2", "sub/nested/file3"];
+        for path in rel_paths {
+            create_temp_file(src_dir.path(), path, path);
+        }
+        let work_dir = tempdir().unwrap();
+        let dest_dir = work_dir.path().join("dest");
+
+        let stats = merge_with_stats(src_dir.path(), &dest_dir, MoveOrCopy::Move).unwrap();
+        for path in rel_paths {
+            assert_file_moved(src_dir.path().join(path), dest_dir.join(path), path);
+        }
+        assert!(!src_dir.path().exists());
+        assert_eq!(stats.fast_path_dir_count + stats.fast_path_file_count, 0);
+        assert_eq!(stats.io_bytes, 30);
+        assert_eq!(entry_names(&dest_dir), ["file1", "sub"]);
+    }
+
+    #[test]
+    fn move_symlink_across_devices_recreates_it() {
+        let _cross_device = fail_fast_paths(libc::EXDEV);
+        let src_dir = tempdir().unwrap();
+        symlink("/nonexistent/target", src_dir.path().join("link")).unwrap();
+        let dest_dir = tempdir().unwrap();
+
+        merge_with_stats(src_dir.path(), dest_dir.path(), MoveOrCopy::Move).unwrap();
+        let dest_link = dest_dir.path().join("link");
+        assert!(is_symlink(&dest_link));
+        assert_eq!(
+            fs::read_link(&dest_link).unwrap(),
+            Path::new("/nonexistent/target")
+        );
+        assert!(!src_dir.path().exists());
+    }
+
+    #[test]
+    fn move_special_file_across_devices_leaves_it_in_place() {
+        let _cross_device = fail_fast_paths(libc::EXDEV);
+        let src_dir = tempdir().unwrap();
+        create_temp_file(src_dir.path(), "file", "content");
+        let _listener =
+            std::os::unix::net::UnixListener::bind(src_dir.path().join("sock")).unwrap();
+        let dest_dir = tempdir().unwrap();
+
+        merge_with_stats(src_dir.path(), dest_dir.path(), MoveOrCopy::Move).unwrap();
+        assert_eq!(entry_names(dest_dir.path()), ["file"]);
+        assert_eq!(entry_names(src_dir.path()), ["sock"]);
     }
 }

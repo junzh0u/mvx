@@ -47,7 +47,7 @@ src/
 
 - **Error context**: Use `anyhow::Context::with_context()` at call sites (not every `?`) to add file path info to errors. Binaries display errors with `{:?}` (Debug), which shows the full anyhow chain. Tests use `format!("{:#}", err)` to check error messages through context wrapping.
 - **MoveOrCopy enum**: Drives behavior differences throughout the codebase
-- **Fast path optimization**: Tries `fs::rename()` (move) or `reflink_copy::reflink()` (copy) first, falls back to buffered I/O with progress bars on cross-device/unsupported errors
+- **Fast path optimization**: Tries `rename()` (move) or `reflink()` (copy) first — thin wrappers in lib.rs over `fs::rename` and `reflink_copy::reflink` — and falls back to buffered I/O with progress bars on cross-device/unsupported errors
 - **Directory merging**: `dir::merge_or_copy()` walks directories via recursive DFS, sorted entries per level, preserves unique destination files
 - **Source validation**: `validate_sources()` rejects mixed file/dir sources and returns `SourceKind` (File or Dir)
 - **Progress tracking**: `indicatif::MultiProgress` passed through call stack; hidden draw target in quiet mode
@@ -64,4 +64,5 @@ src/
 
 - Tests use `tempfile::tempdir()` for isolation
 - Tests marked `#[serial]` in file.rs change the working directory and must run serially
+- `tests::fail_fast_paths(libc::EXDEV)` makes `rename()` and `reflink()` fail on the current test thread, which exercises the cross-device copy fallback on a single filesystem
 - Run `cargo test -- --test-threads=1` if seeing flaky failures from parallel test execution

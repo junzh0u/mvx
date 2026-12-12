@@ -110,7 +110,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 
 Every test runs on one filesystem, so the fallback copy with progress bars, the tool's main feature, never runs under test. A test switch that forces the fallback would cover it, along with #7 and #8.
 
-- Status: open.
+- Status: fixed. Fast paths go through `rename()` and `reflink()` wrappers in `src/lib.rs`; in test builds, `tests::fail_fast_paths(errno)` makes them fail on the current thread. Tests now cover cross-device moves and copies of files, directory trees, symlinks and special files.
 
 ### I2. Dependencies
 

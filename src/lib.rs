@@ -444,6 +444,34 @@ fn source_size(src: &Path) -> u64 {
 
 pub const FAIL_MARK: &str = "✗";
 
+/// `fs::rename`, which tests can make fail (see `tests::fail_fast_paths`).
+pub(crate) fn rename(src: &Path, dest: &Path) -> std::io::Result<()> {
+    injected_fast_path_error()?;
+    std::fs::rename(src, dest)
+}
+
+/// `reflink_copy::reflink`, which tests can make fail (see `tests::fail_fast_paths`).
+pub(crate) fn reflink(src: &Path, dest: &Path) -> std::io::Result<()> {
+    injected_fast_path_error()?;
+    reflink_copy::reflink(src, dest)
+}
+
+#[cfg(not(test))]
+#[allow(clippy::unnecessary_wraps)]
+#[inline]
+fn injected_fast_path_error() -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(test)]
+fn injected_fast_path_error() -> std::io::Result<()> {
+    tests::FAST_PATH_ERRNO.with(|errno| {
+        errno
+            .get()
+            .map_or(Ok(()), |e| Err(std::io::Error::from_raw_os_error(e)))
+    })
+}
+
 pub(crate) fn human_speed(bytes: u64, elapsed: std::time::Duration) -> String {
     let millis = elapsed.as_millis();
     if millis == 0 {
@@ -555,9 +583,41 @@ fn message_with_arrow<Src: AsRef<Path>, Dest: AsRef<Path>>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::Cell;
     use std::fs;
     use std::path::{Path, PathBuf};
     use tempfile::tempdir;
+
+    thread_local! {
+        /// The OS error that `rename` and `reflink` fail with on this test's thread.
+        pub(crate) static FAST_PATH_ERRNO: Cell<Option<i32>> = const { Cell::new(None) };
+    }
+
+    /// Restores the fast paths when dropped.
+    pub(crate) struct FastPathFailure;
+
+    impl Drop for FastPathFailure {
+        fn drop(&mut self) {
+            FAST_PATH_ERRNO.with(|errno| errno.set(None));
+        }
+    }
+
+    /// Make rename and reflink fail with `errno` on the current thread until the returned
+    /// guard drops. `libc::EXDEV` exercises the cross-device copy fallback.
+    pub(crate) fn fail_fast_paths(errno: i32) -> FastPathFailure {
+        FAST_PATH_ERRNO.with(|e| e.set(Some(errno)));
+        FastPathFailure
+    }
+
+    /// Names of the entries in `dir`, sorted.
+    pub(crate) fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
 
     pub(crate) fn noop_ctrlc() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))

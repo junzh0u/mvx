@@ -48,8 +48,8 @@ pub(crate) fn transfer<F: Fn(u64)>(
     }
 
     let result = match ctx.moc {
-        MoveOrCopy::Move => fs::rename(src, dest),
-        MoveOrCopy::Copy => write_via_temp(dest, |tmp| reflink_copy::reflink(src, tmp)),
+        MoveOrCopy::Move => crate::rename(src, dest),
+        MoveOrCopy::Copy => write_via_temp(dest, |tmp| crate::reflink(src, tmp)),
     };
     let fallback = match ctx.moc {
         MoveOrCopy::Move => "copy and delete",
@@ -141,7 +141,7 @@ pub(crate) fn transfer_link_or_special(
     };
 
     if matches!(ctx.moc, MoveOrCopy::Move) {
-        match fs::rename(src, dest) {
+        match crate::rename(src, dest) {
             Ok(()) => {
                 let stats = TransferStats {
                     fast_path_file_count: 1,
@@ -328,7 +328,7 @@ mod tests {
     use super::*;
     use crate::tests::{
         assert_error_with_msg, assert_file_copied, assert_file_moved, assert_file_not_moved,
-        create_temp_file, hidden_multi_progress,
+        create_temp_file, entry_names, fail_fast_paths, hidden_multi_progress,
     };
     use serial_test::serial;
     use std::fs;
@@ -496,13 +496,30 @@ mod tests {
         assert_eq!(fs::read_to_string(&link_path).unwrap(), "content");
     }
 
-    fn entry_names(dir: &Path) -> Vec<String> {
-        let mut names: Vec<_> = fs::read_dir(dir)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        names
+    #[test]
+    fn move_file_across_devices_copies_and_removes_source() {
+        let _cross_device = fail_fast_paths(libc::EXDEV);
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = create_temp_file(work_dir.path(), "b", "old");
+
+        let msg = move_file(&src_path, &dest_path, true).unwrap();
+        assert!(msg.contains("Moved"), "{msg}");
+        assert_file_moved(&src_path, &dest_path, "content");
+        assert_eq!(entry_names(work_dir.path()), ["b"]);
+    }
+
+    #[test]
+    fn copy_file_falls_back_to_buffered_copy() {
+        let _cross_device = fail_fast_paths(libc::EXDEV);
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = work_dir.path().join("sub/b");
+
+        let msg = copy_file(&src_path, &dest_path, false).unwrap();
+        assert!(msg.contains("Copied"), "{msg}");
+        assert_file_copied(&src_path, &dest_path);
+        assert_eq!(entry_names(&work_dir.path().join("sub")), ["b"]);
     }
 
     #[test]

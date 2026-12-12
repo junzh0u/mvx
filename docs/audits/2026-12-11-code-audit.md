@@ -81,7 +81,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `src/file.rs:67-78` falls back only on `EXDEV` and `ENOTSUP`.
 - Effect: Linux `FICLONE` also returns `EINVAL` when the filesystem can't clone the given files (for example btrfs with mismatched nocow flags), and older kernels return `ENOTTY`; `cpx` stops with an error there.
 - Fix: for copies, fall back to the buffered copy on any reflink error; it reports the real error if there is one.
-- Status: open.
+- Status: fixed. A copy falls back on any reflink error; a move still falls back only on `EXDEV` and `ENOTSUP`, since other rename errors (such as moving a directory into itself) would fail a copy too.
 
 ### 11. Some errors are silently ignored
 

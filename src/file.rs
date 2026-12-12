@@ -79,15 +79,19 @@ pub(crate) fn transfer<F: Fn(u64)>(
                 stats,
             ));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+        // A failed reflink leaves nothing behind, so any error falls back to a
+        // buffered copy, which reports the real problem if there is one. A
+        // failed rename only falls back where copying can succeed instead.
+        Err(e)
+            if matches!(ctx.moc, MoveOrCopy::Copy)
+                || e.kind() == std::io::ErrorKind::CrossesDevices
+                || e.raw_os_error() == Some(libc::ENOTSUP) =>
+        {
             log::debug!(
-                "'{}' and '{}' are on different devices, falling back to {fallback}.",
+                "Fast path from '{}' to '{}' failed ({e}), falling back to {fallback}.",
                 src.display(),
                 dest.display()
             );
-        }
-        Err(e) if e.raw_os_error().is_some_and(|e| e == libc::ENOTSUP) => {
-            log::debug!("Operation not supported, falling back to {fallback}. Full error: {e:?}");
         }
         Err(e) => bail!(e),
     }
@@ -507,6 +511,28 @@ mod tests {
         assert!(msg.contains("Moved"), "{msg}");
         assert_file_moved(&src_path, &dest_path, "content");
         assert_eq!(entry_names(work_dir.path()), ["b"]);
+    }
+
+    #[test]
+    fn copy_file_falls_back_on_any_reflink_error() {
+        let _reflink_fails = fail_fast_paths(libc::EINVAL);
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = work_dir.path().join("b");
+
+        copy_file(&src_path, &dest_path, false).unwrap();
+        assert_file_copied(&src_path, &dest_path);
+    }
+
+    #[test]
+    fn move_file_reports_rename_errors_other_than_cross_device() {
+        let _rename_fails = fail_fast_paths(libc::EINVAL);
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = work_dir.path().join("b");
+
+        assert_error_with_msg(move_file(&src_path, &dest_path, false), "Invalid argument");
+        assert_file_not_moved(&src_path, &dest_path);
     }
 
     #[test]

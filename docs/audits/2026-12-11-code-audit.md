@@ -22,7 +22,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `src/file.rs:33`, the same removal as #1.
 - Repro: with an unreadable source `u`, `cpx -f u v` fails with "permission denied", and `v` is gone.
 - Fix: clone or copy into a temporary sibling of the destination and rename it into place once complete.
-- Status: open.
+- Status: fixed, together with #7. `file::write_via_temp` clones or copies into a hidden `.mvx-<pid>-<n>.partial` file beside the destination and renames it over the destination only once complete; the destination is never removed first.
 
 ### 3. A directory merge follows symlinks out of the source tree
 
@@ -58,7 +58,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `buffered_copy` (`src/file.rs:110`) writes straight to the destination.
 - Effect: after a disk-full error or a double Ctrl-C, a partial file stays under the destination name. A rerun without `-f` refuses to overwrite it, so it looks complete. With `-f`, the old destination is truncated before any new data arrives. From reading the code.
 - Fix: the temporary sibling from #2, removed on failure and on a forced exit.
-- Status: open.
+- Status: fixed, together with #2. The temporary file is removed when the copy fails, and the second Ctrl-C removes it before force-exiting. Tests cover the failure path; the forced exit has no test, since the buffered copy can't be triggered under test yet (I1).
 
 ### 8. A move across devices drops file permissions and modification times
 

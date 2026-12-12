@@ -2,8 +2,12 @@ use crate::{Ctx, MoveOrCopy, SourceKind, TransferStats, item_progress_bar, messa
 use anyhow::{bail, ensure};
 use std::{
     fs,
-    io::{Read, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::{
+        Mutex, PoisonError,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 /// Move or copy a file named on the command line. `dest` may be a directory, or a
@@ -42,12 +46,7 @@ pub(crate) fn transfer<F: Fn(u64)>(
 
     let result = match ctx.moc {
         MoveOrCopy::Move => fs::rename(src, dest),
-        MoveOrCopy::Copy => {
-            if dest.exists() {
-                fs::remove_file(dest)?;
-            }
-            reflink::reflink(src, dest)
-        }
+        MoveOrCopy::Copy => write_via_temp(dest, |tmp| reflink::reflink(src, tmp)),
     };
     let fallback = match ctx.moc {
         MoveOrCopy::Move => "copy and delete",
@@ -93,7 +92,7 @@ pub(crate) fn transfer<F: Fn(u64)>(
     let file_size = fs::metadata(src)?.len();
     let pb_bytes = ctx.mp.add(item_progress_bar(file_size, src, dest, ctx.moc));
 
-    buffered_copy(src, dest, &pb_bytes, &progress_cb)?;
+    write_via_temp(dest, |tmp| buffered_copy(src, tmp, &pb_bytes, &progress_cb))?;
 
     if matches!(ctx.moc, MoveOrCopy::Move) {
         fs::remove_file(src)?;
@@ -116,9 +115,12 @@ fn buffered_copy<F: Fn(u64)>(
     dest: &Path,
     pb: &indicatif::ProgressBar,
     progress_cb: F,
-) -> anyhow::Result<()> {
+) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
-    let mut writer = fs::File::create(dest)?;
+    let mut writer = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dest)?;
     let mut buf = vec![0u8; 1024 * 1024];
     let mut copied = 0u64;
     loop {
@@ -132,6 +134,70 @@ fn buffered_copy<F: Fn(u64)>(
         progress_cb(copied);
     }
     Ok(())
+}
+
+/// The temporary file a transfer is writing, if any, so a forced exit can remove it.
+static PARTIAL: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+/// Remove the temporary file a transfer is writing, if any. Called before a forced exit,
+/// which skips destructors.
+pub(crate) fn remove_partial() {
+    let path = PARTIAL
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    if let Some(path) = path {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// Create `dest` through a temporary sibling: `write` creates the temporary file, which
+/// is renamed over `dest` only once complete. A failed or interrupted write leaves an
+/// existing `dest` untouched and never leaves a partial file under its name.
+fn write_via_temp(dest: &Path, write: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    let mut tmp = TempSibling::new(dest);
+    write(&tmp.path)?;
+    fs::rename(&tmp.path, dest)?;
+    tmp.renamed = true;
+    Ok(())
+}
+
+/// A temporary file next to a transfer's destination, removed on drop unless it was
+/// renamed into place.
+struct TempSibling {
+    path: PathBuf,
+    renamed: bool,
+}
+
+impl TempSibling {
+    fn new(dest: &Path) -> Self {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let dir = dest.parent().unwrap_or(Path::new(""));
+        let path = loop {
+            let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+            let candidate = dir.join(format!(".mvx-{}-{seq}.partial", std::process::id()));
+            if fs::symlink_metadata(&candidate).is_err() {
+                break candidate;
+            }
+        };
+        *PARTIAL.lock().unwrap_or_else(PoisonError::into_inner) = Some(path.clone());
+        Self {
+            path,
+            renamed: false,
+        }
+    }
+}
+
+impl Drop for TempSibling {
+    fn drop(&mut self) {
+        PARTIAL
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        if !self.renamed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Resolve the destination for a file named on the command line: an existing
@@ -361,6 +427,65 @@ mod tests {
         assert_error_with_msg(copy_file(&src_path, &link_path, true), "are the same file");
         assert_eq!(fs::read_to_string(&src_path).unwrap(), "content");
         assert_eq!(fs::read_to_string(&link_path).unwrap(), "content");
+    }
+
+    fn entry_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn copy_file_over_existing_dest_leaves_no_temp_files() {
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "new");
+        let dest_path = create_temp_file(work_dir.path(), "b", "old");
+
+        copy_file(&src_path, &dest_path, true).unwrap();
+        assert_eq!(fs::read_to_string(&dest_path).unwrap(), "new");
+        assert_eq!(entry_names(work_dir.path()), ["a", "b"]);
+    }
+
+    #[test]
+    fn copy_file_with_force_keeps_dest_when_source_is_unreadable() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads files regardless of permissions
+        }
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "new");
+        fs::set_permissions(&src_path, fs::Permissions::from_mode(0o000)).unwrap();
+        let dest_path = create_temp_file(work_dir.path(), "b", "old");
+
+        let result = copy_file(&src_path, &dest_path, true);
+        fs::set_permissions(&src_path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(result.is_err(), "Copying an unreadable source should fail");
+        assert_eq!(fs::read_to_string(&dest_path).unwrap(), "old");
+        assert_eq!(entry_names(work_dir.path()), ["a", "b"]);
+    }
+
+    #[test]
+    fn failed_write_leaves_dest_untouched_and_no_partial_file() {
+        let work_dir = tempdir().unwrap();
+        let interrupted = |tmp: &Path| {
+            fs::write(tmp, "partial")?;
+            Err(io::Error::other("interrupted"))
+        };
+
+        let existing = create_temp_file(work_dir.path(), "existing", "old");
+        write_via_temp(&existing, interrupted).unwrap_err();
+        assert_eq!(fs::read_to_string(&existing).unwrap(), "old");
+
+        let missing = work_dir.path().join("missing");
+        write_via_temp(&missing, interrupted).unwrap_err();
+        assert!(!missing.exists());
+
+        assert_eq!(entry_names(work_dir.path()), ["existing"]);
     }
 
     #[test]

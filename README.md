@@ -68,7 +68,9 @@ Same-device moves use `rename` (instant). Same-filesystem copies use `reflink` (
 
 ### Ctrl+C Handling
 
-Press Ctrl+C once to finish the current file and stop. Press again to force exit immediately.
+Press Ctrl+C once to finish the current file and stop. Press again to force exit immediately; the file being copied is discarded.
+
+Copies are written to a temporary file next to the destination and renamed into place once complete, so a failed or interrupted copy never leaves a partial file under the destination's name or damages a file being overwritten.
 
 ## Examples
 

@@ -33,7 +33,7 @@ pub(crate) fn transfer<F: Fn(u64)>(
         ctx.moc,
         ctx.force,
     );
-    check_dest(dest, ctx.force)?;
+    check_dest(src, dest, ctx.force)?;
 
     let timer = std::time::Instant::now();
     if let Some(dest_parent) = dest.parent() {
@@ -158,12 +158,19 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
     Ok(dest)
 }
 
-/// Fail unless `dest` is free, or is a file that `force` allows to be replaced.
-fn check_dest(dest: &Path, force: bool) -> anyhow::Result<()> {
+/// Fail unless `dest` is free, or is a file other than `src` that `force` allows to be
+/// replaced.
+fn check_dest(src: &Path, dest: &Path, force: bool) -> anyhow::Result<()> {
     if dest.exists() {
         ensure!(
             dest.is_file(),
             "Destination '{}' already exists and is not a file",
+            dest.display()
+        );
+        ensure!(
+            !same_file(src, dest)?,
+            "'{}' and '{}' are the same file",
+            src.display(),
             dest.display()
         );
         ensure!(
@@ -173,6 +180,14 @@ fn check_dest(dest: &Path, force: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Whether `a` and `b` name the same file (device and inode): one path given twice, or
+/// two hard links.
+fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let (a, b) = (fs::metadata(a)?, fs::metadata(b)?);
+    Ok(a.dev() == b.dev() && a.ino() == b.ino())
 }
 
 #[cfg(test)]
@@ -314,6 +329,38 @@ mod tests {
             copy_file(&src_path, &dest_path, false),
             "already exists (use -f to overwrite)",
         );
+    }
+
+    #[test]
+    fn move_file_fails_onto_itself_even_with_force() {
+        let work_dir = tempdir().unwrap();
+        let path = create_temp_file(work_dir.path(), "a", "content");
+
+        assert_error_with_msg(move_file(&path, &path, true), "are the same file");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content");
+    }
+
+    #[test]
+    fn copy_file_fails_onto_itself_even_with_force() {
+        let work_dir = tempdir().unwrap();
+        let path = create_temp_file(work_dir.path(), "a", "content");
+
+        assert_error_with_msg(copy_file(&path, &path, true), "are the same file");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content");
+        assert_error_with_msg(copy_file(&path, work_dir.path(), true), "are the same file");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content");
+    }
+
+    #[test]
+    fn copy_file_fails_onto_its_hard_link() {
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let link_path = work_dir.path().join("b");
+        fs::hard_link(&src_path, &link_path).unwrap();
+
+        assert_error_with_msg(copy_file(&src_path, &link_path, true), "are the same file");
+        assert_eq!(fs::read_to_string(&src_path).unwrap(), "content");
+        assert_eq!(fs::read_to_string(&link_path).unwrap(), "content");
     }
 
     #[test]

@@ -15,7 +15,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `src/file.rs:33` removes the destination before cloning, and nothing checks whether source and destination are the same file.
 - Repro: `cpx -f f f` leaves no `f`. `cpx -f d d` deletes `d/one`, then fails.
 - Fix: reject a source and destination that are the same file (same device and inode).
-- Status: open.
+- Status: fixed. `check_dest` in `src/file.rs` rejects a destination with the source's device and inode, for moves and copies, at the top level and inside merges; this also covers hard links.
 
 ### 2. `cpx -f` deletes the destination before it knows the copy can happen
 

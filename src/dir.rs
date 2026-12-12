@@ -572,6 +572,19 @@ mod tests {
     }
 
     #[test]
+    fn merge_onto_itself_keeps_files_even_with_force() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let dir = tempdir().unwrap();
+            let one = create_temp_file(dir.path(), "one", "1");
+            let two = create_temp_file(dir.path(), "sub/two", "2");
+
+            assert!(_merge_or_copy(&dir, &dir, moc, true).is_err());
+            assert_eq!(fs::read_to_string(&one).unwrap(), "1");
+            assert_eq!(fs::read_to_string(&two).unwrap(), "2");
+        }
+    }
+
+    #[test]
     fn copy_preserves_empty_directories() {
         let src_dir = tempdir().unwrap();
         create_temp_file(src_dir.path(), "file1", "content");

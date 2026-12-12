@@ -2,7 +2,6 @@
 
 Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit.md); the numbers refer to its sections.
 
-- Reject copying or moving a file onto itself (#1).
 - Write copies through a temporary sibling so a failed or interrupted copy never deletes, truncates or half-writes the destination (#2, #7).
 - Stop directory merges from following symlinks, and handle broken symlinks and special files without aborting the merge (#3).
 - Reject a destination that is the source directory or lies inside it (#5).

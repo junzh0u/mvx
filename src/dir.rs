@@ -222,7 +222,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                     .bold()
                     .to_string(),
             );
-            std::process::exit(130);
+            return Err(crate::Cancelled.into());
         }
 
         // The entry's own type: symlinks are transferred as links, never followed.
@@ -910,6 +910,31 @@ mod tests {
             src_dir.is_dir(),
             "The emptied source stays when it can't be removed"
         );
+    }
+
+    #[test]
+    fn ctrl_c_during_a_merge_cancels_it() {
+        let src_dir = tempdir().unwrap();
+        let src_file = create_temp_file(src_dir.path(), "file", "content");
+        let dest_dir = tempdir().unwrap();
+
+        let mp = hidden_multi_progress();
+        let ctrlc = std::sync::atomic::AtomicBool::new(true);
+        let ctx = Ctx {
+            moc: MoveOrCopy::Move,
+            force: false,
+            dry_run: false,
+            batch_size: 1,
+            mp: &mp,
+            ctrlc: &ctrlc,
+        };
+        let err = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap_err();
+        assert!(
+            err.chain()
+                .any(<dyn std::error::Error>::is::<crate::Cancelled>)
+        );
+        assert_eq!(fs::read_to_string(&src_file).unwrap(), "content");
+        assert!(entry_names(dest_dir.path()).is_empty());
     }
 
     #[test]

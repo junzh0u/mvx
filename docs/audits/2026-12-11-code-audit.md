@@ -134,7 +134,7 @@ Every test runs on one filesystem, so the fallback copy with progress bars, the 
 - `run_batch` returns a `Result<String>` that is always empty.
 - `src/bin/mvx.rs` and `src/bin/cpx.rs` differ by three lines and could share one `main`.
 - `ctrlc_flag().unwrap()` panics instead of reporting the error.
-- Status: open.
+- Status: fixed. Ctrl-C now stops a run with a `Cancelled` error, which `cli::main` turns into exit status 130, and tests cover cancellation. `run_batch` returns `Result<()>`. Both binaries call the shared `cli::main`, which also gives `cpx` its own name in `--version` (it printed `mvx`) and its own description, and reports a failure to install the Ctrl-C handler instead of panicking.
 
 ### I5. CI and release
 

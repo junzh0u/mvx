@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub mod cli;
 mod dir;
 mod file;
 
@@ -288,14 +289,17 @@ fn process_source(
     }
 }
 
+/// Move or copy each of `srcs` to `dest`, merging directories.
+///
 /// # Errors
 ///
-/// Will return `Err` if move/merge fails for any reason.
+/// Will return `Err` if move/merge fails for any reason, and an error whose chain holds
+/// [`Cancelled`] when Ctrl-C stops the run.
 pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
     srcs: Srcs,
     dest: Dest,
     ctx: &Ctx,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<()> {
     let srcs = srcs
         .as_ref()
         .iter()
@@ -320,7 +324,7 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
             };
             println!("Would {action} '{}' to '{}'", src.display(), dest.display());
         }
-        return Ok(String::new());
+        return Ok(());
     }
 
     let n = srcs.len();
@@ -352,7 +356,8 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
                 "{FAIL_MARK} Cancelled: {}",
                 message_with_arrow(src, dest, ctx.moc, true)
             );
-            std::process::exit(130);
+            batch_pb.abandon();
+            return Err(Cancelled.into());
         }
 
         let up_next = srcs
@@ -383,7 +388,7 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
         ctx.done_stats(kind, batch_stats, batch_timer.elapsed()),
     ));
 
-    Ok(String::new())
+    Ok(())
 }
 
 /// # Errors
@@ -443,6 +448,19 @@ fn source_size(src: &Path) -> u64 {
 }
 
 pub const FAIL_MARK: &str = "✗";
+
+/// The error a run stops with after Ctrl-C, once the current file is done. The
+/// cancellation is reported where it happens; the CLI exits with status 130.
+#[derive(Debug)]
+pub struct Cancelled;
+
+impl std::fmt::Display for Cancelled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("cancelled by Ctrl-C")
+    }
+}
+
+impl std::error::Error for Cancelled {}
 
 /// `fs::rename`, which tests can make fail (see `tests::fail_fast_paths`).
 pub(crate) fn rename(src: &Path, dest: &Path) -> std::io::Result<()> {
@@ -740,7 +758,7 @@ pub(crate) mod tests {
         );
     }
 
-    pub(crate) fn assert_error_with_msg(result: anyhow::Result<String>, msg: &str) {
+    pub(crate) fn assert_error_with_msg<T: std::fmt::Debug>(result: anyhow::Result<T>, msg: &str) {
         assert!(result.is_err(), "Expected an error, but got success");
         let err_msg = format!("{:#}", result.unwrap_err());
         assert!(
@@ -754,7 +772,7 @@ pub(crate) mod tests {
         dest: Dest,
         moc: MoveOrCopy,
         force: bool,
-    ) -> anyhow::Result<String> {
+    ) -> anyhow::Result<()> {
         let mp = hidden_multi_progress();
         let ctrlc = noop_ctrlc();
         let ctx = Ctx {
@@ -1024,6 +1042,27 @@ pub(crate) mod tests {
             "exists and is not a directory",
         );
         assert_eq!(fs::read_to_string(&dest).unwrap(), "existing");
+    }
+
+    #[test]
+    fn ctrl_c_before_a_source_cancels_the_run() {
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = work_dir.path().join("b");
+
+        let mp = hidden_multi_progress();
+        let ctrlc = AtomicBool::new(true);
+        let ctx = Ctx {
+            moc: MoveOrCopy::Move,
+            force: false,
+            dry_run: false,
+            batch_size: 1,
+            mp: &mp,
+            ctrlc: &ctrlc,
+        };
+        let err = run_batch([&src_path], &dest_path, &ctx).unwrap_err();
+        assert!(err.chain().any(<dyn std::error::Error>::is::<Cancelled>));
+        assert_file_not_moved(&src_path, &dest_path);
     }
 
     #[test]

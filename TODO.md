@@ -5,7 +5,6 @@ Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit
 - Reject copying or moving a file onto itself (#1).
 - Write copies through a temporary sibling so a failed or interrupted copy never deletes, truncates or half-writes the destination (#2, #7).
 - Stop directory merges from following symlinks, and handle broken symlinks and special files without aborting the merge (#3).
-- Transfer merge entries to their exact counterpart path and report file/folder conflicts (#4).
 - Reject a destination that is the source directory or lies inside it (#5).
 - Preserve permissions and times on cross-device moves and fallback copies (#8).
 - Fix the same-device check for relative destinations whose parent is the current directory (#9).

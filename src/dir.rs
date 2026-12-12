@@ -39,14 +39,7 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
         "Source '{}' exists but is not a directory",
         src.display()
     );
-
-    if dest.exists() {
-        ensure!(
-            dest.is_dir(),
-            "Destination '{}' already exists and is not a directory",
-            dest.display()
-        );
-    }
+    ensure_dir_dest(dest)?;
 
     let timer = std::time::Instant::now();
     let skip_sizing = matches!(ctx.moc, MoveOrCopy::Move) && same_device(src, dest);
@@ -72,6 +65,18 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     ))
 }
 
+/// Fail if `dest` exists but is not a directory to merge into.
+fn ensure_dir_dest(dest: &Path) -> anyhow::Result<()> {
+    if dest.exists() {
+        ensure!(
+            dest.is_dir(),
+            "Destination '{}' already exists and is not a directory",
+            dest.display()
+        );
+    }
+    Ok(())
+}
+
 fn merge_or_copy_recursive<F: Fn(u64)>(
     src: &Path,
     dest: &Path,
@@ -79,6 +84,8 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
     pb: &indicatif::ProgressBar,
     batch_cb: &F,
 ) -> anyhow::Result<TransferStats> {
+    ensure_dir_dest(dest)?;
+
     // Fast path: move to non-existent dest — single rename
     if matches!(ctx.moc, MoveOrCopy::Move) && !dest.exists() {
         if let Some(parent) = dest.parent().filter(|p| !p.exists()) {
@@ -154,7 +161,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
         } else {
             let file_size = fs::metadata(&entry).map_or(0, |m| m.len());
             let init_pos = pb.position();
-            let (msg, file_stats) = crate::file::move_or_copy(
+            let (msg, file_stats) = crate::file::transfer(
                 &entry,
                 &dest_entry,
                 |copied_bytes: u64| {
@@ -525,6 +532,43 @@ mod tests {
         assert!(dest_dir.path().join("overlap/src_file").exists());
         assert!(dest_dir.path().join("overlap/dest_file").exists());
         assert!(!src_dir.path().exists());
+    }
+
+    #[test]
+    fn merge_fails_when_source_file_meets_dest_dir() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let src_dir = tempdir().unwrap();
+            let src_file = create_temp_file(src_dir.path(), "foo", "from source");
+            let dest_dir = tempdir().unwrap();
+            create_temp_file(dest_dir.path(), "foo/existing", "from dest");
+
+            assert_error_with_msg(
+                _merge_or_copy(&src_dir, &dest_dir, moc, true),
+                "already exists and is not a file",
+            );
+            assert!(
+                !dest_dir.path().join("foo/foo").exists(),
+                "Source file must not be nested inside the same-named dest directory"
+            );
+            assert_eq!(fs::read_to_string(&src_file).unwrap(), "from source");
+        }
+    }
+
+    #[test]
+    fn merge_fails_when_source_dir_meets_dest_file() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let src_dir = tempdir().unwrap();
+            let src_file = create_temp_file(src_dir.path(), "foo/inner", "from source");
+            let dest_dir = tempdir().unwrap();
+            let dest_file = create_temp_file(dest_dir.path(), "foo", "from dest");
+
+            assert_error_with_msg(
+                _merge_or_copy(&src_dir, &dest_dir, moc, true),
+                "already exists and is not a directory",
+            );
+            assert_eq!(fs::read_to_string(&dest_file).unwrap(), "from dest");
+            assert_eq!(fs::read_to_string(&src_file).unwrap(), "from source");
+        }
     }
 
     #[test]

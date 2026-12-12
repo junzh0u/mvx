@@ -31,7 +31,7 @@ cpx [OPTIONS] <SOURCES>... <DEST>
 
 ## Behavior Matrix
 
-Key differences from `mv`/`cp`: directories are **merged** (not nested), destination directories are **created automatically**, and existing files are **never overwritten** unless `-f` is specified.
+Key differences from `mv`/`cp`: directories are **merged** (not nested), destination directories are **created automatically**, and existing files are **never overwritten** unless `-f` is specified. Within a merge, a file meeting a directory of the same name (either way round) is an error, even with `-f`.
 
 ### Single source
 

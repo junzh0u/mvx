@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Move or copy a file named on the command line. `dest` may be a directory, or a
+/// missing path ending in '/', to move or copy the file into.
 pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     src: Src,
     dest: Dest,
@@ -13,14 +15,25 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     ctx: &Ctx,
 ) -> anyhow::Result<(String, TransferStats)> {
     let src = src.as_ref();
+    let dest = ensure_dest(src, dest)?;
+    transfer(src, &dest, progress_cb, ctx)
+}
+
+/// Move or copy the regular file `src` to exactly `dest`.
+pub(crate) fn transfer<F: Fn(u64)>(
+    src: &Path,
+    dest: &Path,
+    progress_cb: F,
+    ctx: &Ctx,
+) -> anyhow::Result<(String, TransferStats)> {
     log::trace!(
-        "move_or_copy('{}', '{}', {:?}, force={})",
+        "transfer('{}', '{}', {:?}, force={})",
         src.display(),
-        dest.as_ref().display(),
+        dest.display(),
         ctx.moc,
         ctx.force,
     );
-    let dest = ensure_dest(src, &dest, ctx.force)?;
+    check_dest(dest, ctx.force)?;
 
     let timer = std::time::Instant::now();
     if let Some(dest_parent) = dest.parent() {
@@ -28,12 +41,12 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     }
 
     let result = match ctx.moc {
-        MoveOrCopy::Move => fs::rename(src, &dest),
+        MoveOrCopy::Move => fs::rename(src, dest),
         MoveOrCopy::Copy => {
             if dest.exists() {
-                fs::remove_file(&dest)?;
+                fs::remove_file(dest)?;
             }
-            reflink::reflink(src, &dest)
+            reflink::reflink(src, dest)
         }
     };
     let fallback = match ctx.moc {
@@ -78,11 +91,9 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     }
 
     let file_size = fs::metadata(src)?.len();
-    let pb_bytes = ctx
-        .mp
-        .add(item_progress_bar(file_size, src, &dest, ctx.moc));
+    let pb_bytes = ctx.mp.add(item_progress_bar(file_size, src, dest, ctx.moc));
 
-    buffered_copy(src, &dest, &pb_bytes, &progress_cb)?;
+    buffered_copy(src, dest, &pb_bytes, &progress_cb)?;
 
     if matches!(ctx.moc, MoveOrCopy::Move) {
         fs::remove_file(src)?;
@@ -123,10 +134,11 @@ fn buffered_copy<F: Fn(u64)>(
     Ok(())
 }
 
+/// Resolve the destination for a file named on the command line: an existing
+/// directory, or a missing path ending in '/', receives the file under its own name.
 fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
     src: Src,
     dest: Dest,
-    force: bool,
 ) -> anyhow::Result<PathBuf> {
     let src = src.as_ref();
     let mut dest = dest.as_ref().to_path_buf();
@@ -143,6 +155,11 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
             None => bail!("Cannot get file name from '{}'", src.display()),
         }
     }
+    Ok(dest)
+}
+
+/// Fail unless `dest` is free, or is a file that `force` allows to be replaced.
+fn check_dest(dest: &Path, force: bool) -> anyhow::Result<()> {
     if dest.exists() {
         ensure!(
             dest.is_file(),
@@ -155,7 +172,7 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
             dest.display()
         );
     }
-    Ok(dest)
+    Ok(())
 }
 
 #[cfg(test)]

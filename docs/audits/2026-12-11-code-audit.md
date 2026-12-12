@@ -37,7 +37,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: the merge calls `file::move_or_copy` for every file (`src/dir.rs:157`), which applies `ensure_dest`'s "move into the folder" rule (`src/file.rs:140`) at every level, not only to the path typed on the command line.
 - Repro: `s1/foo` is a file and `t1/foo/` is a folder. `mvx s1 t1` produces `t1/foo/foo`. The reverse case, a source folder meeting a destination file, fails with a bare "File exists (os error 17)".
 - Fix: inside a merge, transfer each entry to exactly its counterpart path, and report a file meeting a folder (either way round) as a conflict.
-- Status: open.
+- Status: fixed. `file::move_or_copy` resolves the command-line destination and hands off to `file::transfer`, which the merge now calls with the exact counterpart path; every merge level checks that its destination is a directory. Both conflicts are errors even with `-f`.
 
 ### 5. Copying a folder into its own subfolder recurses until path names get too long
 

@@ -1,5 +1,51 @@
 # Changelog
 
+## v0.3.0 - 2026-12-11
+
+### Features
+
+- Dry run (`-n`) checks each source the way a real run would, lists every conflict, and exits with an error when there are any
+- Print completion lines when stderr isn't a terminal, such as in logs or cron jobs, unless `-q`; color now follows stderr and still honors `NO_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`
+- Ship an Apple Silicon macOS binary with each release
+
+### Fixes
+
+- Write copies to a temporary file renamed into place, so a failed or interrupted copy never leaves a truncated file or loses the existing destination
+- Refuse to copy or move a file onto itself or its hard link, which `cpx -f` deleted
+- Refuse to merge a directory into itself or one of its subdirectories
+- Stop merges from following symlinks: links inside a tree are moved or recreated as links, special files are moved or skipped with a warning, and a dangling link at the destination is replaced only with `-f`
+- `mvx` moves a symlink named on the command line as the link itself, as `mv` does; `cpx` still copies what it points to
+- Keep permissions and access and modification times on copied files and on directories a merge creates; cross-device moves dropped executable bits
+- Report a file meeting a same-named directory in a merge as a conflict instead of nesting the file inside it
+- Keep dry run from creating a missing destination directory
+- Fall back to a buffered copy on any reflink error, so Linux filesystems that refuse to clone a file still copy it
+- Fail a merge on unreadable directory entries, and warn when an emptied source directory can't be removed, instead of reporting success
+- Detect same-device moves to a new name in the current directory, which took the slow path with a progress bar
+- `cpx --version` and `cpx --help` name cpx instead of mvx
+
+### Performance
+
+- Walk each directory tree once instead of up to three times, with fewer status calls per file
+
+### Refactoring
+
+- `mvx` and `cpx` share one front end, `cli::main`; Ctrl-C ends a run with a `Cancelled` error that becomes exit code 130, and `run_batch` returns `Result<()>`
+
+### Docs
+
+- Add the 2026-12-11 code audit log under `docs/audits/`
+- Move agent instructions to `AGENTS.md`
+
+### Chores
+
+- Replace `reflink` with its maintained successor, `reflink-copy`
+- Move `serial_test` to dev-dependencies, cutting `cargo install` from 74 crates to 55
+- Run pedantic clippy in CI, and run tests on macOS as well as Linux
+- Test the cross-device copy fallback by making the fast paths fail on demand
+- Fix clippy lints flagged by Rust 1.99 and 1.100
+- Bump `actions/checkout` to v5
+- Delegate `just deploy` to the parent justfile
+
 ## v0.2.10 - 2026-07-20
 
 ### Features

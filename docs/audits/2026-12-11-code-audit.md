@@ -117,7 +117,7 @@ Every test runs on one filesystem, so the fallback copy with progress bars, the 
 - `serial_test` is in `[dependencies]` (`Cargo.toml:30`) but only tests use it, so `cargo install mvx` compiles it and its dependencies. It belongs in `[dev-dependencies]`.
 - `reflink` 0.1.3 dates from 2019 and hard-codes the Linux `FICLONE` ioctl number; `reflink-copy` is the maintained successor.
 - `chrono` is used only for log timestamps.
-- Status: in progress. `serial_test` moved to `[dev-dependencies]`, cutting the normal build from 74 crates to 55.
+- Status: in progress. `serial_test` moved to `[dev-dependencies]`, cutting the normal build from 74 crates to 55. `reflink` replaced by `reflink-copy` 0.1.34: same call, the Linux ioctl comes from `rustix`, and a reflinked copy on Linux now keeps the source's permissions.
 
 ### I3. Wasted work
 

@@ -47,7 +47,7 @@ src/
 
 - **Error context**: Use `anyhow::Context::with_context()` at call sites (not every `?`) to add file path info to errors. Binaries display errors with `{:?}` (Debug), which shows the full anyhow chain. Tests use `format!("{:#}", err)` to check error messages through context wrapping.
 - **MoveOrCopy enum**: Drives behavior differences throughout the codebase
-- **Fast path optimization**: Tries `fs::rename()` (move) or `reflink::reflink()` (copy) first, falls back to buffered I/O with progress bars on cross-device/unsupported errors
+- **Fast path optimization**: Tries `fs::rename()` (move) or `reflink_copy::reflink()` (copy) first, falls back to buffered I/O with progress bars on cross-device/unsupported errors
 - **Directory merging**: `dir::merge_or_copy()` walks directories via recursive DFS, sorted entries per level, preserves unique destination files
 - **Source validation**: `validate_sources()` rejects mixed file/dir sources and returns `SourceKind` (File or Dir)
 - **Progress tracking**: `indicatif::MultiProgress` passed through call stack; hidden draw target in quiet mode

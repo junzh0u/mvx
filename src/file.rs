@@ -49,7 +49,7 @@ pub(crate) fn transfer<F: Fn(u64)>(
 
     let result = match ctx.moc {
         MoveOrCopy::Move => fs::rename(src, dest),
-        MoveOrCopy::Copy => write_via_temp(dest, |tmp| reflink::reflink(src, tmp)),
+        MoveOrCopy::Copy => write_via_temp(dest, |tmp| reflink_copy::reflink(src, tmp)),
     };
     let fallback = match ctx.moc {
         MoveOrCopy::Move => "copy and delete",

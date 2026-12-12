@@ -21,13 +21,17 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     ctx: &Ctx,
 ) -> anyhow::Result<(String, TransferStats)> {
     let src = src.as_ref();
-    let dest = ensure_dest(src, dest)?;
+    let (dest, src_meta) = ensure_dest(src, dest.as_ref(), ctx.moc)?;
     if let Some(dest_parent) = dest.parent() {
         fs::create_dir_all(dest_parent)?;
     }
 
     let timer = std::time::Instant::now();
-    let stats = transfer(src, &fs::metadata(src)?, &dest, progress_cb, ctx)?;
+    let stats = if src_meta.is_symlink() {
+        transfer_link_or_special(src, &dest, ctx)?
+    } else {
+        transfer(src, &src_meta, &dest, progress_cb, ctx)?
+    };
     let msg = if stats.fast_path_file_count == 1 {
         let label = match ctx.moc {
             MoveOrCopy::Move => "Renamed",
@@ -48,8 +52,8 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
 /// The problem, if any, that would stop moving or copying the file `src` named on the
 /// command line to `dest`, found without changing anything.
 pub(crate) fn preview(src: &Path, dest: &Path, ctx: &Ctx) -> Option<anyhow::Error> {
-    ensure_dest(src, dest)
-        .and_then(|dest| check_dest(src, &fs::metadata(src)?, &dest, ctx.force))
+    ensure_dest(src, dest, ctx.moc)
+        .and_then(|(dest, src_meta)| check_dest(src, &src_meta, &dest, ctx.force))
         .err()
 }
 
@@ -282,28 +286,40 @@ impl Drop for TempSibling {
     }
 }
 
-/// Resolve the destination for a file named on the command line: an existing
-/// directory, or a missing path ending in '/', receives the file under its own name.
-fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
-    src: Src,
-    dest: Dest,
-) -> anyhow::Result<PathBuf> {
-    let src = src.as_ref();
-    let mut dest = dest.as_ref().to_path_buf();
-    ensure!(src.exists(), "Source '{}' does not exist", src.display());
-    ensure!(
-        src.is_file(),
-        "Source '{}' exists but is not a file",
-        src.display()
-    );
+/// Check a file named on the command line and resolve its exact destination: an
+/// existing directory, or a missing path ending in '/', receives it under its own name.
+/// A move takes a symlink itself, as `mv` does; otherwise the source must be, or point
+/// to, a regular file, as `cp` follows links named on the command line. Returns the
+/// destination and the source's metadata in that same sense.
+fn ensure_dest(
+    src: &Path,
+    dest: &Path,
+    moc: MoveOrCopy,
+) -> anyhow::Result<(PathBuf, fs::Metadata)> {
+    let moved_link = fs::symlink_metadata(src)
+        .ok()
+        .filter(|meta| meta.is_symlink() && matches!(moc, MoveOrCopy::Move));
+    let src_meta = if let Some(meta) = moved_link {
+        meta
+    } else {
+        ensure!(src.exists(), "Source '{}' does not exist", src.display());
+        let meta = fs::metadata(src)?;
+        ensure!(
+            meta.is_file(),
+            "Source '{}' exists but is not a file",
+            src.display()
+        );
+        meta
+    };
 
+    let mut dest = dest.to_path_buf();
     if dest.is_dir() || (!dest.exists() && dest.to_string_lossy().ends_with('/')) {
         match src.file_name() {
             Some(name) => dest.push(name),
             None => bail!("Cannot get file name from '{}'", src.display()),
         }
     }
-    Ok(dest)
+    Ok((dest, src_meta))
 }
 
 /// Fail unless `dest` is free, or is something other than a directory or `src` itself

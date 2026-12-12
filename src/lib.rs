@@ -241,11 +241,13 @@ pub fn init_logging(level_filter: LevelFilter) -> indicatif::MultiProgress {
     mp
 }
 
-fn validate_sources(srcs: &[&Path], dest: &Path) -> anyhow::Result<SourceKind> {
+fn validate_sources(srcs: &[&Path], dest: &Path, moc: MoveOrCopy) -> anyhow::Result<SourceKind> {
     let mut all_files = true;
     let mut all_dirs = true;
     for src in srcs {
-        if src.is_file() {
+        // A move takes a symlink itself, as `mv` does, whatever it points to.
+        let moved_link = matches!(moc, MoveOrCopy::Move) && src.is_symlink();
+        if moved_link || src.is_file() {
             all_dirs = false;
         } else if src.is_dir() {
             all_files = false;
@@ -358,7 +360,7 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
         ctx.moc,
     );
 
-    let kind = validate_sources(&srcs, dest)?;
+    let kind = validate_sources(&srcs, dest, ctx.moc)?;
 
     if ctx.dry_run {
         return dry_run(&srcs, kind, dest, ctx);
@@ -376,7 +378,7 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
         .map(|s| {
             let renamed = matches!((ctx.moc, kind), (MoveOrCopy::Move, SourceKind::Dir))
                 && dir::same_device(s, dest);
-            (n > 1 && !renamed).then(|| source_size(s, kind))
+            (n > 1 && !renamed).then(|| source_size(s, kind, ctx.moc))
         })
         .collect();
     let batch_pb = if n > 1 {
@@ -480,10 +482,14 @@ fn item_progress_bar<Src: AsRef<Path>, Dest: AsRef<Path>>(
     bytes_progress_bar(size, color, moc).with_message(message_with_arrow(src, dest, moc, true))
 }
 
-fn source_size(src: &Path, kind: SourceKind) -> u64 {
-    match kind {
-        SourceKind::File => std::fs::metadata(src).map_or(0, |m| m.len()),
-        SourceKind::Dir => dir::collect_total_size(src),
+fn source_size(src: &Path, kind: SourceKind, moc: MoveOrCopy) -> u64 {
+    match (kind, moc) {
+        // A move takes a symlink itself.
+        (SourceKind::File, MoveOrCopy::Move) => {
+            std::fs::symlink_metadata(src).map_or(0, |m| m.len())
+        }
+        (SourceKind::File, MoveOrCopy::Copy) => std::fs::metadata(src).map_or(0, |m| m.len()),
+        (SourceKind::Dir, _) => dir::collect_total_size(src),
     }
 }
 
@@ -1161,6 +1167,60 @@ pub(crate) mod tests {
         let err = run_batch([&src_path], &dest_path, &ctx).unwrap_err();
         assert!(err.chain().any(<dyn std::error::Error>::is::<Cancelled>));
         assert_file_not_moved(&src_path, &dest_path);
+    }
+
+    fn is_symlink_to(path: &Path, target: &str) -> bool {
+        fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+            && fs::read_link(path).unwrap() == Path::new(target)
+    }
+
+    #[test]
+    fn move_takes_command_line_symlinks_themselves() {
+        for errno in [None, Some(libc::EXDEV)] {
+            let _fast_paths = errno.map(fail_fast_paths);
+            let work_dir = tempdir().unwrap();
+            let target_file = create_temp_file(work_dir.path(), "target_file", "content");
+            create_temp_file(work_dir.path(), "target_dir/inner", "inner");
+            let links = [
+                ("file_link", "target_file"),
+                ("dir_link", "target_dir"),
+                ("dangling", "/nonexistent"),
+            ];
+            for (name, target) in links {
+                std::os::unix::fs::symlink(target, work_dir.path().join(name)).unwrap();
+            }
+            let dest_dir = work_dir.path().join("dest");
+            fs::create_dir(&dest_dir).unwrap();
+
+            let srcs: Vec<_> = links
+                .iter()
+                .map(|(name, _)| work_dir.path().join(name))
+                .collect();
+            _run_batch(&srcs, &dest_dir, MoveOrCopy::Move, false).unwrap();
+            for (name, target) in links {
+                assert!(
+                    is_symlink_to(&dest_dir.join(name), target),
+                    "{name} ({errno:?})"
+                );
+                assert!(fs::symlink_metadata(work_dir.path().join(name)).is_err());
+            }
+            assert_eq!(fs::read_to_string(&target_file).unwrap(), "content");
+            assert!(work_dir.path().join("target_dir/inner").exists());
+        }
+    }
+
+    #[test]
+    fn copy_follows_command_line_symlinks() {
+        let work_dir = tempdir().unwrap();
+        create_temp_file(work_dir.path(), "target", "content");
+        let link = work_dir.path().join("link");
+        std::os::unix::fs::symlink("target", &link).unwrap();
+        let dest_path = work_dir.path().join("copy");
+
+        _run_batch([&link], &dest_path, MoveOrCopy::Copy, false).unwrap();
+        assert!(fs::symlink_metadata(&dest_path).unwrap().is_file());
+        assert_eq!(fs::read_to_string(&dest_path).unwrap(), "content");
+        assert!(is_symlink_to(&link, "target"));
     }
 
     #[test]

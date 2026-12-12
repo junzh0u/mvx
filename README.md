@@ -52,7 +52,7 @@ All sources must be the same kind (all files or all directories).
 
 ### Symlinks and special files
 
-Inside a source directory, symlinks are moved or copied as links and never followed, so a merge never reaches outside the source tree. FIFOs, sockets and device nodes are moved by rename; they are skipped with a warning when copying, or when moving across filesystems. An existing symlink at the destination, even a dangling one, is replaced only with `-f`.
+A symlink named on the command line is moved as the link itself by `mvx`, as `mv` does, and copied as what it points to by `cpx`, as `cp` does; to merge the directory a symlink points to, name that directory. Inside a source directory, symlinks are moved or copied as links and never followed, so a merge never reaches outside the source tree. FIFOs, sockets and device nodes are moved by rename; they are skipped with a warning when copying, or when moving across filesystems. An existing symlink at the destination, even a dangling one, is replaced only with `-f`.
 
 ## Features
 

@@ -1,6 +1,6 @@
 # Code audit, 2026-12-11
 
-An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and room to improve. Line numbers refer to that commit. Each finding ends with a status line; open findings also have an item in [`TODO.md`](../../TODO.md).
+An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and room to improve. Line numbers refer to that commit. Each finding ends with a status line. All findings were closed on 2026-12-11; while open, they were tracked in `TODO.md`.
 
 ## Method
 
@@ -102,7 +102,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `validate_sources` and `file::move_or_copy` follow a symlink named on the command line, but the transfer may not.
 - Effect: `mvx link dest` renames the link itself on the same device, but across devices copies the target's contents and deletes the link. `cpx link dest` copies the target's contents. From reading the code.
 - Fix: pick one rule for command-line symlinks, such as "move or copy the link itself unless it points to a directory being merged", and document it.
-- Status: open.
+- Status: fixed, by decision to follow `mv` and `cp`. `mvx` moves a command-line symlink as the link itself, whatever it points to (renamed, or recreated across devices), and counts it as a file source; `cpx` keeps copying what the link points to. The README documents both, and says to name a linked directory itself to merge it.
 
 ## Room to improve
 

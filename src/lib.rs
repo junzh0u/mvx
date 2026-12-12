@@ -401,16 +401,13 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
             return Err(Cancelled.into());
         }
 
-        let up_next = srcs
-            .get(i + 1)
-            .map(|s| {
-                format!(
-                    " Up Next: {}",
-                    s.file_name().unwrap_or(s.as_os_str()).to_string_lossy()
-                )
-                .dimmed()
-            })
-            .unwrap_or_default();
+        let up_next = srcs.get(i + 1).map_or_default(|s| {
+            format!(
+                " Up Next: {}",
+                s.file_name().unwrap_or(s.as_os_str()).to_string_lossy()
+            )
+            .dimmed()
+        });
         batch_pb.set_message(format!("[{}/{}]{up_next}", i + 1, n));
 
         let (msg, stats) = process_source(src, kind, dest, &batch_pb, cumulative, sizes[i], ctx)

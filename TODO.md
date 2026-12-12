@@ -4,7 +4,6 @@ Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit
 
 - Write copies through a temporary sibling so a failed or interrupted copy never deletes, truncates or half-writes the destination (#2, #7).
 - Stop directory merges from following symlinks, and handle broken symlinks and special files without aborting the merge (#3).
-- Reject a destination that is the source directory or lies inside it (#5).
 - Preserve permissions and times on cross-device moves and fallback copies (#8).
 - Fix the same-device check for relative destinations whose parent is the current directory (#9).
 - Fall back to a buffered copy on any reflink error (#10).

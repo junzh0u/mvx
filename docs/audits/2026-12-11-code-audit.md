@@ -44,7 +44,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `dir::merge_or_copy` has no check that the destination lies outside the source.
 - Repro: `cpx a a/sub` created 256 nested `sub/` levels before failing with "File name too long". `mvx` fails on the rename, but only after moving the entries that sort before `sub`.
 - Fix: reject a destination that is the source or lies inside it, comparing canonical paths.
-- Status: open.
+- Status: fixed. `dir::merge_or_copy` canonicalizes the source and the destination (through its nearest existing ancestor when the destination is missing) and rejects a destination at or under the source before anything is transferred.
 
 ### 6. Dry run creates the destination
 

@@ -3,7 +3,11 @@ use crate::{
 };
 use anyhow::{Context, ensure};
 use colored::Colorize;
-use std::{fs, path::Path, sync::atomic::Ordering};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::Ordering,
+};
 
 /// Check whether `src` and `dest` reside on the same filesystem.
 /// If `dest` doesn't exist, walks up to its nearest existing ancestor.
@@ -40,6 +44,7 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
         src.display()
     );
     ensure_dir_dest(dest)?;
+    ensure_not_inside(src, dest, ctx.moc)?;
 
     let timer = std::time::Instant::now();
     let skip_sizing = matches!(ctx.moc, MoveOrCopy::Move) && same_device(src, dest);
@@ -63,6 +68,49 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
         ctx.done_message(SourceKind::Dir, stats, timer.elapsed(), src, dest),
         stats,
     ))
+}
+
+/// Fail if `dest` is `src` or lies inside it: merging a directory into itself would
+/// recurse into its own output.
+fn ensure_not_inside(src: &Path, dest: &Path, moc: MoveOrCopy) -> anyhow::Result<()> {
+    let src_real =
+        fs::canonicalize(src).with_context(|| format!("resolving '{}'", src.display()))?;
+    let dest_real =
+        canonicalize_missing(dest).with_context(|| format!("resolving '{}'", dest.display()))?;
+    let verb = match moc {
+        MoveOrCopy::Move => "move",
+        MoveOrCopy::Copy => "copy",
+    };
+    ensure!(
+        !dest_real.starts_with(&src_real),
+        "Cannot {verb} '{}' into itself ('{}')",
+        src.display(),
+        dest.display()
+    );
+    Ok(())
+}
+
+/// Canonicalize `path` even if it doesn't exist yet: resolve its nearest existing
+/// ancestor and re-append the missing components.
+fn canonicalize_missing(path: &Path) -> std::io::Result<PathBuf> {
+    let abs = std::path::absolute(path)?;
+    let mut missing = Vec::new();
+    let mut cur = abs.as_path();
+    loop {
+        match fs::canonicalize(cur) {
+            Ok(real) => {
+                return Ok(missing.iter().rev().fold(real, |acc, name| acc.join(name)));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (cur.parent(), cur.file_name()) else {
+                    return Err(e);
+                };
+                missing.push(name);
+                cur = parent;
+            }
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Fail if `dest` exists but is not a directory to merge into.
@@ -578,10 +626,45 @@ mod tests {
             let one = create_temp_file(dir.path(), "one", "1");
             let two = create_temp_file(dir.path(), "sub/two", "2");
 
-            assert!(_merge_or_copy(&dir, &dir, moc, true).is_err());
+            assert_error_with_msg(_merge_or_copy(&dir, &dir, moc, true), "into itself");
             assert_eq!(fs::read_to_string(&one).unwrap(), "1");
             assert_eq!(fs::read_to_string(&two).unwrap(), "2");
         }
+    }
+
+    #[test]
+    fn merge_into_own_subdir_fails() {
+        for moc in [MoveOrCopy::Move, MoveOrCopy::Copy] {
+            let src_dir = tempdir().unwrap();
+            let file = create_temp_file(src_dir.path(), "file", "content");
+            fs::create_dir(src_dir.path().join("sub")).unwrap();
+
+            for dest in ["sub", "sub/new/deeper"] {
+                assert_error_with_msg(
+                    _merge_or_copy(&src_dir, src_dir.path().join(dest), moc, false),
+                    "into itself",
+                );
+            }
+            assert_eq!(fs::read_to_string(&file).unwrap(), "content");
+            let sub_entries = fs::read_dir(src_dir.path().join("sub")).unwrap().count();
+            assert_eq!(sub_entries, 0, "Nothing should be written into the subdir");
+        }
+    }
+
+    #[test]
+    fn copy_to_sibling_sharing_name_prefix_succeeds() {
+        let work_dir = tempdir().unwrap();
+        let src_dir = work_dir.path().join("a");
+        create_temp_file(&src_dir, "file", "content");
+
+        _merge_or_copy(
+            &src_dir,
+            work_dir.path().join("a-copy"),
+            MoveOrCopy::Copy,
+            false,
+        )
+        .unwrap();
+        assert_file_copied(src_dir.join("file"), work_dir.path().join("a-copy/file"));
     }
 
     #[test]

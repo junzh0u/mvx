@@ -30,9 +30,12 @@ pub(crate) fn same_device(src: &Path, dest: &Path) -> bool {
         .is_some_and(|m| m.dev() == src_dev)
 }
 
+/// Merge the directory `src` into `dest` by moving or copying its contents. `known_size`
+/// is the total size of `src` when the caller has measured it already.
 pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     src: Src,
     dest: Dest,
+    known_size: Option<u64>,
     batch_cb: F,
     ctx: &Ctx,
 ) -> anyhow::Result<(String, TransferStats)> {
@@ -51,7 +54,7 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
         "Source '{}' exists but is not a directory",
         src.display()
     );
-    ensure_dir_dest(dest)?;
+    dir_dest_metadata(dest)?;
     ensure_not_inside(src, dest, ctx.moc)?;
 
     let timer = std::time::Instant::now();
@@ -60,9 +63,14 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     let pb = if skip_sizing {
         indicatif::ProgressBar::hidden()
     } else {
-        let total_size = collect_total_size(src);
-        ctx.mp
-            .add(item_progress_bar(total_size, src, dest, ctx.moc))
+        let total_size = known_size.unwrap_or_else(|| collect_total_size(src));
+        ctx.mp.add(item_progress_bar(
+            total_size,
+            SourceKind::Dir,
+            src,
+            dest,
+            ctx.moc,
+        ))
     };
 
     let stats = merge_or_copy_recursive(src, dest, ctx, &pb, &batch_cb)?;
@@ -121,16 +129,16 @@ fn canonicalize_missing(path: &Path) -> std::io::Result<PathBuf> {
     }
 }
 
-/// Fail if `dest` exists but is not a directory to merge into.
-fn ensure_dir_dest(dest: &Path) -> anyhow::Result<()> {
-    if dest.exists() {
-        ensure!(
-            dest.is_dir(),
-            "Destination '{}' already exists and is not a directory",
-            dest.display()
-        );
-    }
-    Ok(())
+/// Read `dest`'s metadata (`None` when it is missing), failing if it exists but is not a
+/// directory to merge into.
+fn dir_dest_metadata(dest: &Path) -> anyhow::Result<Option<fs::Metadata>> {
+    let meta = fs::metadata(dest).ok();
+    ensure!(
+        meta.as_ref().is_none_or(fs::Metadata::is_dir),
+        "Destination '{}' already exists and is not a directory",
+        dest.display()
+    );
+    Ok(meta)
 }
 
 /// Fast path for a move to a missing `dest`: rename the whole directory at once.
@@ -178,9 +186,9 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
     pb: &indicatif::ProgressBar,
     batch_cb: &F,
 ) -> anyhow::Result<TransferStats> {
-    ensure_dir_dest(dest)?;
+    let dest_meta = dir_dest_metadata(dest)?;
     if matches!(ctx.moc, MoveOrCopy::Move)
-        && !dest.exists()
+        && dest_meta.is_none()
         && let Some(stats) = rename_whole(src, dest, pb, batch_cb)?
     {
         return Ok(stats);
@@ -188,7 +196,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
 
     // A directory this merge creates gets the source's permissions and times once its
     // contents are in place. Taken now, since moving entries out changes the source's.
-    let created_from = if dest.exists() {
+    let created_from = if dest_meta.is_some() {
         None
     } else {
         let src_meta = fs::metadata(src).with_context(|| format!("reading '{}'", src.display()))?;
@@ -203,15 +211,11 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
     entries.sort_by_key(fs::DirEntry::file_name);
 
     let mut stats = TransferStats::default();
-    let mut msgs: Vec<String> = Vec::new();
     for entry in entries {
         let path = entry.path();
         let dest_entry = dest.join(entry.file_name());
 
         if ctx.ctrlc.load(Ordering::Relaxed) {
-            for msg in &msgs {
-                log::info!("{msg}");
-            }
             log::error!(
                 "{FAIL_MARK} Cancelled: {}",
                 message_with_arrow(&path, &dest_entry, ctx.moc, true)
@@ -235,10 +239,13 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                 remove_emptied_dir(&path);
             }
         } else if file_type.is_file() {
-            let file_size = entry.metadata().map_or(0, |m| m.len());
+            let src_meta = entry
+                .metadata()
+                .with_context(|| format!("reading '{}'", path.display()))?;
             let init_pos = pb.position();
-            let (msg, file_stats) = crate::file::transfer(
+            let file_stats = crate::file::transfer(
                 &path,
+                &src_meta,
                 &dest_entry,
                 |copied_bytes: u64| {
                     pb.set_position(init_pos + copied_bytes);
@@ -247,18 +254,19 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
                 ctx,
             )
             .with_context(|| message_with_arrow(&path, &dest_entry, ctx.moc, false))?;
+            log::debug!(
+                "Done: {}",
+                message_with_arrow(&path, &dest_entry, ctx.moc, false)
+            );
             // Snap to correct position after completion (handles fast-path
             // where rename/reflink succeeds without calling progress_cb).
-            let final_pos = init_pos + file_size;
+            let final_pos = init_pos + src_meta.len();
             pb.set_position(final_pos);
             batch_cb(final_pos);
             stats += file_stats;
-            msgs.push(msg);
         } else {
-            let (msg, entry_stats) = crate::file::transfer_link_or_special(&path, &dest_entry, ctx)
+            stats += crate::file::transfer_link_or_special(&path, &dest_entry, ctx)
                 .with_context(|| message_with_arrow(&path, &dest_entry, ctx.moc, false))?;
-            stats += entry_stats;
-            msgs.push(msg);
         }
     }
     if let Some(src_meta) = created_from {
@@ -331,7 +339,7 @@ mod tests {
             mp: &mp,
             ctrlc: &ctrlc,
         };
-        merge_or_copy(src, dest, |_| {}, &ctx).map(|(msg, _)| msg)
+        merge_or_copy(src, dest, None, |_| {}, &ctx).map(|(msg, _)| msg)
     }
 
     #[test]
@@ -597,7 +605,7 @@ mod tests {
             mp: &mp,
             ctrlc: &ctrlc,
         };
-        let (msg, stats) = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap();
+        let (msg, stats) = merge_or_copy(&src_dir, &dest_dir, None, |_| {}, &ctx).unwrap();
 
         assert!(msg.contains("Renamed"));
         assert!(msg.contains("directory"));
@@ -629,7 +637,7 @@ mod tests {
             mp: &mp,
             ctrlc: &ctrlc,
         };
-        let (_, stats) = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap();
+        let (_, stats) = merge_or_copy(&src_dir, &dest_dir, None, |_| {}, &ctx).unwrap();
 
         // unique_src/ was renamed wholesale
         assert_eq!(stats.fast_path_dir_count, 1);
@@ -852,7 +860,7 @@ mod tests {
             mp: &mp,
             ctrlc: &ctrlc,
         };
-        merge_or_copy(src, dest, |_| {}, &ctx).map(|(_, stats)| stats)
+        merge_or_copy(src, dest, None, |_| {}, &ctx).map(|(_, stats)| stats)
     }
 
     #[test]
@@ -928,7 +936,7 @@ mod tests {
             mp: &mp,
             ctrlc: &ctrlc,
         };
-        let err = merge_or_copy(&src_dir, &dest_dir, |_| {}, &ctx).unwrap_err();
+        let err = merge_or_copy(&src_dir, &dest_dir, None, |_| {}, &ctx).unwrap_err();
         assert!(
             err.chain()
                 .any(<dyn std::error::Error>::is::<crate::Cancelled>)

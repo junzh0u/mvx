@@ -126,7 +126,7 @@ Every test runs on one filesystem, so the fallback copy with progress bars, the 
 - Each file costs about eight status calls (`exists`, `is_file` and `is_dir` on both sides, and more for the progress bar color). `DirEntry::file_type()` and one metadata call per side would do; this matters on network filesystems.
 - In a merge, a formatted message is built for every file (`src/dir.rs:127`) but only printed on Ctrl-C, and then only for the current directory level.
 - A cross-device directory move retries a failing `rename` for every subdirectory and file.
-- Status: open.
+- Status: fixed, except the last point. Sizes are measured only for a batch, which passes each directory's size down instead of the merge measuring it again; the source kind from `validate_sources` replaces repeated `is_file`/`is_dir` checks. Inside merges, `file::transfer` takes the entry's metadata, skips creating a parent that exists, and returns only stats; `check_dest` makes one status call unless the destination is a symlink; each directory reads its destination's metadata once. Per-file messages inside merges became debug log lines. The repeated `rename` on a cross-device move stays: it costs one failing system call per entry, which is negligible next to copying the data.
 
 ### I4. API cleanup
 

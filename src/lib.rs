@@ -269,23 +269,25 @@ fn validate_sources(srcs: &[&Path], dest: &Path) -> anyhow::Result<SourceKind> {
     })
 }
 
+/// Move or copy one source. `size` is its total size when the batch progress bar
+/// tracks it, which also spares a directory merge from measuring it again.
 fn process_source(
     src: &Path,
+    kind: SourceKind,
     dest: &Path,
     batch_pb: &indicatif::ProgressBar,
     base: u64,
-    sized: bool,
+    size: Option<u64>,
     ctx: &Ctx,
 ) -> anyhow::Result<(String, TransferStats)> {
     let progress = move |bytes: u64| {
-        if sized {
+        if size.is_some() {
             batch_pb.set_position(base + bytes);
         }
     };
-    if src.is_file() {
-        file::move_or_copy(src, dest, progress, ctx)
-    } else {
-        dir::merge_or_copy(src, dest, progress, ctx)
+    match kind {
+        SourceKind::File => file::move_or_copy(src, dest, progress, ctx),
+        SourceKind::Dir => dir::merge_or_copy(src, dest, size, progress, ctx),
     }
 }
 
@@ -332,17 +334,19 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
         std::fs::create_dir_all(dest)
             .with_context(|| format!("creating destination directory '{}'", dest.display()))?;
     }
-    let sizes: Vec<u64> = srcs
+    // Only a batch has a progress bar of its own to size. A directory moved within one
+    // device is a single rename, too fast to need one.
+    let sizes: Vec<Option<u64>> = srcs
         .iter()
         .map(|s| {
-            let skip =
-                matches!(ctx.moc, MoveOrCopy::Move) && s.is_dir() && dir::same_device(s, dest);
-            if skip { 0 } else { source_size(s) }
+            let renamed = matches!((ctx.moc, kind), (MoveOrCopy::Move, SourceKind::Dir))
+                && dir::same_device(s, dest);
+            (n > 1 && !renamed).then(|| source_size(s, kind))
         })
         .collect();
     let batch_pb = if n > 1 {
-        ctx.mp
-            .add(bytes_progress_bar(sizes.iter().sum(), "blue", ctx.moc))
+        let total = sizes.iter().flatten().sum();
+        ctx.mp.add(bytes_progress_bar(total, "blue", ctx.moc))
     } else {
         indicatif::ProgressBar::hidden()
     };
@@ -372,11 +376,11 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
             .unwrap_or_default();
         batch_pb.set_message(format!("[{}/{}]{up_next}", i + 1, n));
 
-        let (msg, stats) = process_source(src, dest, &batch_pb, cumulative, sizes[i] > 0, ctx)
+        let (msg, stats) = process_source(src, kind, dest, &batch_pb, cumulative, sizes[i], ctx)
             .with_context(|| message_with_arrow(src, dest, ctx.moc, false))?;
         batch_stats += stats;
 
-        cumulative += sizes[i];
+        cumulative += sizes[i].unwrap_or(0);
         batch_pb.set_position(cumulative);
         ctx.mp.println(msg)?;
     }
@@ -427,23 +431,22 @@ fn bytes_progress_bar(size: u64, color: &str, moc: MoveOrCopy) -> indicatif::Pro
 
 fn item_progress_bar<Src: AsRef<Path>, Dest: AsRef<Path>>(
     size: u64,
+    kind: SourceKind,
     src: Src,
     dest: Dest,
     moc: MoveOrCopy,
 ) -> indicatif::ProgressBar {
-    let color = if src.as_ref().is_dir() {
-        "cyan"
-    } else {
-        "green"
+    let color = match kind {
+        SourceKind::File => "green",
+        SourceKind::Dir => "cyan",
     };
     bytes_progress_bar(size, color, moc).with_message(message_with_arrow(src, dest, moc, true))
 }
 
-fn source_size(src: &Path) -> u64 {
-    if src.is_file() {
-        std::fs::metadata(src).map_or(0, |m| m.len())
-    } else {
-        dir::collect_total_size(src)
+fn source_size(src: &Path, kind: SourceKind) -> u64 {
+    match kind {
+        SourceKind::File => std::fs::metadata(src).map_or(0, |m| m.len()),
+        SourceKind::Dir => dir::collect_total_size(src),
     }
 }
 

@@ -22,16 +22,38 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
 ) -> anyhow::Result<(String, TransferStats)> {
     let src = src.as_ref();
     let dest = ensure_dest(src, dest)?;
-    transfer(src, &dest, progress_cb, ctx)
+    if let Some(dest_parent) = dest.parent() {
+        fs::create_dir_all(dest_parent)?;
+    }
+
+    let timer = std::time::Instant::now();
+    let stats = transfer(src, &fs::metadata(src)?, &dest, progress_cb, ctx)?;
+    let msg = if stats.fast_path_file_count == 1 {
+        let label = match ctx.moc {
+            MoveOrCopy::Move => "Renamed",
+            MoveOrCopy::Copy => "Reflinked",
+        };
+        let detail = format!("{label}: {}", message_with_arrow(src, &dest, ctx.moc, true));
+        format!(
+            "{} {}",
+            SourceKind::File.done_arrow(),
+            ctx.maybe_dim(detail)
+        )
+    } else {
+        ctx.done_message(SourceKind::File, stats, timer.elapsed(), src, &dest)
+    };
+    Ok((msg, stats))
 }
 
-/// Move or copy the regular file `src` to exactly `dest`.
+/// Move or copy the regular file `src`, described by `src_meta`, to exactly `dest`,
+/// whose parent directory exists.
 pub(crate) fn transfer<F: Fn(u64)>(
     src: &Path,
+    src_meta: &fs::Metadata,
     dest: &Path,
     progress_cb: F,
     ctx: &Ctx,
-) -> anyhow::Result<(String, TransferStats)> {
+) -> anyhow::Result<TransferStats> {
     log::trace!(
         "transfer('{}', '{}', {:?}, force={})",
         src.display(),
@@ -39,20 +61,14 @@ pub(crate) fn transfer<F: Fn(u64)>(
         ctx.moc,
         ctx.force,
     );
-    let src_meta = fs::metadata(src)?;
-    check_dest(src, &src_meta, dest, ctx.force)?;
-
-    let timer = std::time::Instant::now();
-    if let Some(dest_parent) = dest.parent() {
-        fs::create_dir_all(dest_parent)?;
-    }
+    check_dest(src, src_meta, dest, ctx.force)?;
 
     let result = match ctx.moc {
         MoveOrCopy::Move => crate::rename(src, dest),
         // A reflink on Linux takes the source's permissions but not its times.
         MoveOrCopy::Copy => write_via_temp(dest, |tmp| {
             crate::reflink(src, tmp)?;
-            copy_metadata(&src_meta, &fs::File::open(tmp)?)
+            copy_metadata(src_meta, &fs::File::open(tmp)?)
         }),
     };
     let fallback = match ctx.moc {
@@ -61,27 +77,10 @@ pub(crate) fn transfer<F: Fn(u64)>(
     };
     match result {
         Ok(()) => {
-            let detail = format!(
-                "{}: {}",
-                match ctx.moc {
-                    MoveOrCopy::Move => "Renamed",
-                    MoveOrCopy::Copy => "Reflinked",
-                },
-                message_with_arrow(src, dest, ctx.moc, true)
-            );
-            let stats = TransferStats {
-                io_bytes: 0,
+            return Ok(TransferStats {
                 fast_path_file_count: 1,
-                fast_path_dir_count: 0,
-            };
-            return Ok((
-                format!(
-                    "{} {}",
-                    SourceKind::File.done_arrow(),
-                    ctx.maybe_dim(detail)
-                ),
-                stats,
-            ));
+                ..TransferStats::default()
+            });
         }
         // A failed reflink leaves nothing behind, so any error falls back to a
         // buffered copy, which reports the real problem if there is one. A
@@ -101,7 +100,13 @@ pub(crate) fn transfer<F: Fn(u64)>(
     }
 
     let file_size = src_meta.len();
-    let pb_bytes = ctx.mp.add(item_progress_bar(file_size, src, dest, ctx.moc));
+    let pb_bytes = ctx.mp.add(item_progress_bar(
+        file_size,
+        SourceKind::File,
+        src,
+        dest,
+        ctx.moc,
+    ));
 
     write_via_temp(dest, |tmp| buffered_copy(src, tmp, &pb_bytes, &progress_cb))?;
 
@@ -110,15 +115,10 @@ pub(crate) fn transfer<F: Fn(u64)>(
     }
     pb_bytes.finish_and_clear();
 
-    let stats = TransferStats {
+    Ok(TransferStats {
         io_bytes: file_size,
-        fast_path_file_count: 0,
-        fast_path_dir_count: 0,
-    };
-    Ok((
-        ctx.done_message(SourceKind::File, stats, timer.elapsed(), src, dest),
-        stats,
-    ))
+        ..TransferStats::default()
+    })
 }
 
 /// Move or copy a symlink, FIFO, socket or device node found inside a source directory
@@ -129,7 +129,7 @@ pub(crate) fn transfer_link_or_special(
     src: &Path,
     dest: &Path,
     ctx: &Ctx,
-) -> anyhow::Result<(String, TransferStats)> {
+) -> anyhow::Result<TransferStats> {
     log::trace!(
         "transfer_link_or_special('{}', '{}', {:?}, force={})",
         src.display(),
@@ -139,23 +139,16 @@ pub(crate) fn transfer_link_or_special(
     );
     let src_meta = fs::symlink_metadata(src)?;
     check_dest(src, &src_meta, dest, ctx.force)?;
-    let done = |label: &str| {
-        let detail = format!("{label}: {}", message_with_arrow(src, dest, ctx.moc, true));
-        format!(
-            "{} {}",
-            SourceKind::File.done_arrow(),
-            ctx.maybe_dim(detail)
-        )
-    };
+    let arrow = || message_with_arrow(src, dest, ctx.moc, false);
 
     if matches!(ctx.moc, MoveOrCopy::Move) {
         match crate::rename(src, dest) {
             Ok(()) => {
-                let stats = TransferStats {
+                log::debug!("Renamed: {}", arrow());
+                return Ok(TransferStats {
                     fast_path_file_count: 1,
                     ..TransferStats::default()
-                };
-                return Ok((done("Renamed"), stats));
+                });
             }
             Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {}
             Err(e) => bail!(e),
@@ -168,14 +161,14 @@ pub(crate) fn transfer_link_or_special(
         if matches!(ctx.moc, MoveOrCopy::Move) {
             fs::remove_file(src)?;
         }
-        return Ok((done("Linked"), TransferStats::default()));
+        log::debug!("Linked: {}", arrow());
+    } else {
+        log::warn!(
+            "{FAIL_MARK} Skipped special file '{}': it can only be moved by a rename within one filesystem",
+            src.display()
+        );
     }
-
-    log::warn!(
-        "{FAIL_MARK} Skipped special file '{}': it can only be moved by a rename within one filesystem",
-        src.display()
-    );
-    Ok((done("Skipped"), TransferStats::default()))
+    Ok(TransferStats::default())
 }
 
 fn buffered_copy<F: Fn(u64)>(
@@ -310,16 +303,29 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
 /// it dangles. `src_meta` describes `src` as the caller transfers it: followed for a
 /// regular file, the entry itself for a symlink or special file.
 fn check_dest(src: &Path, src_meta: &fs::Metadata, dest: &Path, force: bool) -> anyhow::Result<()> {
-    if fs::symlink_metadata(dest).is_err() {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(dest_entry) = fs::symlink_metadata(dest) else {
         return Ok(());
-    }
+    };
+    // What a symlink at `dest` points to, if anything; otherwise the entry itself.
+    let dest_target = if dest_entry.is_symlink() {
+        fs::metadata(dest).ok()
+    } else {
+        Some(dest_entry.clone())
+    };
     ensure!(
-        !dest.is_dir(),
+        !dest_target.as_ref().is_some_and(fs::Metadata::is_dir),
         "Destination '{}' already exists and is not a file",
         dest.display()
     );
+    // Compare like with like: a followed source against what `dest` points to.
+    let dest_compared = if src_meta.is_symlink() {
+        Some(&dest_entry)
+    } else {
+        dest_target.as_ref()
+    };
     ensure!(
-        !same_file(src_meta, dest),
+        !dest_compared.is_some_and(|d| d.dev() == src_meta.dev() && d.ino() == src_meta.ino()),
         "'{}' and '{}' are the same file",
         src.display(),
         dest.display()
@@ -330,18 +336,6 @@ fn check_dest(src: &Path, src_meta: &fs::Metadata, dest: &Path, force: bool) -> 
         dest.display()
     );
     Ok(())
-}
-
-/// Whether `dest` is the file `src_meta` describes (same device and inode): one path
-/// given twice, or two hard links. `dest` is followed only when `src_meta` was.
-fn same_file(src_meta: &fs::Metadata, dest: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    let dest_meta = if src_meta.is_symlink() {
-        fs::symlink_metadata(dest)
-    } else {
-        fs::metadata(dest)
-    };
-    dest_meta.is_ok_and(|d| d.dev() == src_meta.dev() && d.ino() == src_meta.ino())
 }
 
 #[cfg(test)]

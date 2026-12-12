@@ -291,6 +291,35 @@ fn process_source(
     }
 }
 
+/// Print what a run would do and every problem that would stop it, changing nothing.
+/// Each source is checked against the destination as it is now, so a clash between two
+/// sources that would put the same name in one place goes unnoticed.
+fn dry_run(srcs: &[&Path], kind: SourceKind, dest: &Path, ctx: &Ctx) -> anyhow::Result<()> {
+    let mut problems = 0;
+    for src in srcs {
+        let action = match (ctx.moc, kind) {
+            (MoveOrCopy::Move, SourceKind::Dir) => "merge",
+            (MoveOrCopy::Move, SourceKind::File) => "move",
+            (MoveOrCopy::Copy, _) => "copy",
+        };
+        println!("Would {action} '{}' to '{}'", src.display(), dest.display());
+        let found = match kind {
+            SourceKind::File => file::preview(src, dest, ctx).into_iter().collect(),
+            SourceKind::Dir => dir::preview(src, dest, ctx),
+        };
+        for problem in &found {
+            println!("  {FAIL_MARK} {problem:#}");
+        }
+        problems += found.len();
+    }
+    ensure!(
+        problems == 0,
+        "Dry run found {problems} problem{} that would stop the run",
+        if problems == 1 { "" } else { "s" }
+    );
+    Ok(())
+}
+
 /// Move or copy each of `srcs` to `dest`, merging directories.
 ///
 /// # Errors
@@ -318,15 +347,7 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
     let kind = validate_sources(&srcs, dest)?;
 
     if ctx.dry_run {
-        for src in srcs {
-            let action = match (ctx.moc, src.is_dir()) {
-                (MoveOrCopy::Move, true) => "merge",
-                (MoveOrCopy::Move, false) => "move",
-                (MoveOrCopy::Copy, _) => "copy",
-            };
-            println!("Would {action} '{}' to '{}'", src.display(), dest.display());
-        }
-        return Ok(());
+        return dry_run(&srcs, kind, dest, ctx);
     }
 
     let n = srcs.len();
@@ -1029,6 +1050,64 @@ pub(crate) mod tests {
         for src_dir in &src_dirs {
             assert!(src_dir.join("file").exists());
         }
+    }
+
+    fn dry_run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
+        srcs: Srcs,
+        dest: Dest,
+        force: bool,
+    ) -> anyhow::Result<()> {
+        let mp = hidden_multi_progress();
+        let ctrlc = noop_ctrlc();
+        let ctx = Ctx {
+            moc: MoveOrCopy::Move,
+            force,
+            dry_run: true,
+            batch_size: srcs.as_ref().len(),
+            mp: &mp,
+            ctrlc: &ctrlc,
+        };
+        run_batch(srcs, dest, &ctx)
+    }
+
+    #[test]
+    fn dry_run_reports_every_conflict_in_a_merge() {
+        let src_dir = tempdir().unwrap();
+        for path in ["same", "sub/same", "sub/new", "file_vs_dir", "fresh/x"] {
+            create_temp_file(src_dir.path(), path, "from source");
+        }
+        let dest_dir = tempdir().unwrap();
+        for path in ["same", "sub/same", "file_vs_dir/inner"] {
+            create_temp_file(dest_dir.path(), path, "from dest");
+        }
+
+        assert_error_with_msg(
+            dry_run_batch([&src_dir], &dest_dir, false),
+            "Dry run found 3 problems",
+        );
+        // With -f only the file meeting a directory still conflicts.
+        assert_error_with_msg(
+            dry_run_batch([&src_dir], &dest_dir, true),
+            "Dry run found 1 problem that",
+        );
+        assert!(src_dir.path().join("sub/new").exists());
+        assert!(!dest_dir.path().join("sub/new").exists());
+    }
+
+    #[test]
+    fn dry_run_reports_file_and_into_itself_problems() {
+        let work_dir = tempdir().unwrap();
+        let src_path = create_temp_file(work_dir.path(), "a", "content");
+        let dest_path = create_temp_file(work_dir.path(), "b", "existing");
+        assert_error_with_msg(dry_run_batch([&src_path], &dest_path, false), "1 problem");
+        dry_run_batch([&src_path], &dest_path, true).unwrap();
+
+        let src_dir = work_dir.path().join("dir");
+        create_temp_file(&src_dir, "file", "content");
+        assert_error_with_msg(
+            dry_run_batch([&src_dir], src_dir.join("sub"), false),
+            "1 problem",
+        );
     }
 
     #[test]

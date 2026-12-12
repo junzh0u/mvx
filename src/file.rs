@@ -45,6 +45,14 @@ pub(crate) fn move_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     Ok((msg, stats))
 }
 
+/// The problem, if any, that would stop moving or copying the file `src` named on the
+/// command line to `dest`, found without changing anything.
+pub(crate) fn preview(src: &Path, dest: &Path, ctx: &Ctx) -> Option<anyhow::Error> {
+    ensure_dest(src, dest)
+        .and_then(|dest| check_dest(src, &fs::metadata(src)?, &dest, ctx.force))
+        .err()
+}
+
 /// Move or copy the regular file `src`, described by `src_meta`, to exactly `dest`,
 /// whose parent directory exists.
 pub(crate) fn transfer<F: Fn(u64)>(
@@ -302,7 +310,12 @@ fn ensure_dest<Src: AsRef<Path>, Dest: AsRef<Path>>(
 /// that `force` allows to be replaced. A symlink at `dest` counts as existing even when
 /// it dangles. `src_meta` describes `src` as the caller transfers it: followed for a
 /// regular file, the entry itself for a symlink or special file.
-fn check_dest(src: &Path, src_meta: &fs::Metadata, dest: &Path, force: bool) -> anyhow::Result<()> {
+pub(crate) fn check_dest(
+    src: &Path,
+    src_meta: &fs::Metadata,
+    dest: &Path,
+    force: bool,
+) -> anyhow::Result<()> {
     use std::os::unix::fs::MetadataExt;
     let Ok(dest_entry) = fs::symlink_metadata(dest) else {
         return Ok(());

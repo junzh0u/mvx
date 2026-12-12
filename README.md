@@ -23,7 +23,7 @@ cpx [OPTIONS] <SOURCES>... <DEST>
 | Option | Description |
 |--------|-------------|
 | `-f, --force` | Overwrite existing files |
-| `-n, --dry-run` | Show what would be done without actually doing it |
+| `-n, --dry-run` | Show what would be done, and every conflict that would stop it, without doing anything; exits with an error if there are conflicts. Setting `MODE_DRY_RUN` to anything but empty, `0`, `n`, `no`, `f`, `false` or `off` (in any case) does the same |
 | `-q, --quiet...` | Decrease verbosity (repeat for quieter: `-qq`) |
 | `-v, --verbose...` | Increase verbosity (repeat for more: `-vv`) |
 | `-h, --help` | Print help |

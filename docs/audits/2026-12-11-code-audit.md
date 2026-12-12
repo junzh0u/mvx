@@ -147,4 +147,4 @@ Every test runs on one filesystem, so the fallback copy with progress bars, the 
 
 - Dry run doesn't check for conflicts, so it says "Would move" for operations that will fail with "already exists".
 - The README doesn't mention the `MODE_DRY_RUN` environment variable.
-- Status: open.
+- Status: fixed. Dry run checks each source against the destination with the same checks a run makes (`file::preview`, `dir::preview`), prints every problem, and exits with an error when there are any. Each source is checked against the destination as it is now, so two sources that would put the same name in one place aren't caught. The README documents `MODE_DRY_RUN`.

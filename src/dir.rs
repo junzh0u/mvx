@@ -86,6 +86,57 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     ))
 }
 
+/// Problems that would stop merging `src` into `dest`, found without changing anything.
+pub(crate) fn preview(src: &Path, dest: &Path, ctx: &Ctx) -> Vec<anyhow::Error> {
+    let mut problems = Vec::new();
+    match dir_dest_metadata(dest).and_then(|meta| {
+        ensure_not_inside(src, dest, ctx.moc)?;
+        Ok(meta)
+    }) {
+        Err(e) => problems.push(e),
+        Ok(Some(_)) => preview_into(src, dest, ctx, &mut problems),
+        // Nothing can clash inside a destination that doesn't exist yet.
+        Ok(None) => {}
+    }
+    problems
+}
+
+/// Collect the problems that merging the existing directory `dest` with `src` would hit.
+fn preview_into(src: &Path, dest: &Path, ctx: &Ctx, problems: &mut Vec<anyhow::Error>) {
+    let entries = fs::read_dir(src)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        .with_context(|| format!("reading directory '{}'", src.display()));
+    let mut entries = match entries {
+        Ok(entries) => entries,
+        Err(e) => return problems.push(e),
+    };
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        if let Err(e) = preview_entry(&entry, dest, ctx, problems) {
+            problems.push(e);
+        }
+    }
+}
+
+fn preview_entry(
+    entry: &fs::DirEntry,
+    dest: &Path,
+    ctx: &Ctx,
+    problems: &mut Vec<anyhow::Error>,
+) -> anyhow::Result<()> {
+    let path = entry.path();
+    let dest_entry = dest.join(entry.file_name());
+    if entry.file_type()?.is_dir() {
+        if dir_dest_metadata(&dest_entry)?.is_some() {
+            preview_into(&path, &dest_entry, ctx, problems);
+        }
+        Ok(())
+    } else {
+        // Not followed, as a merge transfers symlinks themselves.
+        crate::file::check_dest(&path, &entry.metadata()?, &dest_entry, ctx.force)
+    }
+}
+
 /// Fail if `dest` is `src` or lies inside it: merging a directory into itself would
 /// recurse into its own output.
 fn ensure_not_inside(src: &Path, dest: &Path, moc: MoveOrCopy) -> anyhow::Result<()> {

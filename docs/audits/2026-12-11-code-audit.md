@@ -65,7 +65,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `File::create` (`src/file.rs:110`) creates the file with default permissions, and nothing copies mode or times over afterwards. The `reflink` crate also creates its target with default permissions on Linux; macOS `clonefile` keeps them.
 - Effect: executables lose their execute bit, and every file gets the current time as its modification time. From reading the code; reproducing it needs a second volume.
 - Fix: copy mode and access and modification times from the source onto the new file before it is renamed into place.
-- Status: open.
+- Status: fixed. `file::copy_metadata` gives every copied file, buffered or reflinked, the source's permissions and access and modification times before it is renamed into place, and gives each directory a merge creates its source's permissions and times once the directory's contents are in place. A created directory's access time reflects the size scan that precedes a copy, which reads the source directory. Ownership, extended attributes and ACLs are still not copied by the buffered path.
 
 ## Correctness and speed
 

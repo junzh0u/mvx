@@ -2,7 +2,6 @@
 
 Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit.md); the numbers refer to its sections.
 
-- Preserve permissions and times on cross-device moves and fallback copies (#8).
 - Fix the same-device check for relative destinations whose parent is the current directory (#9).
 - Stop swallowing directory-entry and `remove_dir` errors (#11).
 - Decide whether completion messages should print when stderr isn't a terminal (#12).

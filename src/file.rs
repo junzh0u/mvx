@@ -49,7 +49,11 @@ pub(crate) fn transfer<F: Fn(u64)>(
 
     let result = match ctx.moc {
         MoveOrCopy::Move => crate::rename(src, dest),
-        MoveOrCopy::Copy => write_via_temp(dest, |tmp| crate::reflink(src, tmp)),
+        // A reflink on Linux takes the source's permissions but not its times.
+        MoveOrCopy::Copy => write_via_temp(dest, |tmp| {
+            crate::reflink(src, tmp)?;
+            copy_metadata(&src_meta, &fs::File::open(tmp)?)
+        }),
     };
     let fallback = match ctx.moc {
         MoveOrCopy::Move => "copy and delete",
@@ -181,6 +185,8 @@ fn buffered_copy<F: Fn(u64)>(
     progress_cb: F,
 ) -> io::Result<()> {
     let mut reader = fs::File::open(src)?;
+    // Taken before reading, which may update the source's access time.
+    let src_meta = reader.metadata()?;
     let mut writer = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -197,7 +203,18 @@ fn buffered_copy<F: Fn(u64)>(
         pb.set_position(copied);
         progress_cb(copied);
     }
-    Ok(())
+    copy_metadata(&src_meta, &writer)
+}
+
+/// Give `file` the permissions and access and modification times in `meta`, as a move
+/// keeps them. Times go last, since writing to the file would change them.
+pub(crate) fn copy_metadata(meta: &fs::Metadata, file: &fs::File) -> io::Result<()> {
+    file.set_permissions(meta.permissions())?;
+    file.set_times(
+        fs::FileTimes::new()
+            .set_accessed(meta.accessed()?)
+            .set_modified(meta.modified()?),
+    )
 }
 
 /// The temporary file a transfer is writing, if any, so a forced exit can remove it.
@@ -331,8 +348,9 @@ fn same_file(src_meta: &fs::Metadata, dest: &Path) -> bool {
 mod tests {
     use super::*;
     use crate::tests::{
-        assert_error_with_msg, assert_file_copied, assert_file_moved, assert_file_not_moved,
-        create_temp_file, entry_names, fail_fast_paths, hidden_multi_progress,
+        assert_backdated, assert_error_with_msg, assert_file_copied, assert_file_moved,
+        assert_file_not_moved, backdate, create_temp_file, entry_names, fail_fast_paths,
+        hidden_multi_progress,
     };
     use serial_test::serial;
     use std::fs;
@@ -511,6 +529,29 @@ mod tests {
         assert!(msg.contains("Moved"), "{msg}");
         assert_file_moved(&src_path, &dest_path, "content");
         assert_eq!(entry_names(work_dir.path()), ["b"]);
+    }
+
+    #[test]
+    fn transferred_files_keep_mode_and_times() {
+        let cases = [
+            (MoveOrCopy::Move, Some(libc::EXDEV)),
+            (MoveOrCopy::Copy, None),
+            (MoveOrCopy::Copy, Some(libc::EXDEV)),
+        ];
+        for (moc, errno) in cases {
+            let _fast_paths = errno.map(fail_fast_paths);
+            let work_dir = tempdir().unwrap();
+            let src_path = create_temp_file(work_dir.path(), "a", "content");
+            backdate(&src_path, 0o751);
+            let dest_path = work_dir.path().join("b");
+
+            match moc {
+                MoveOrCopy::Move => move_file(&src_path, &dest_path, false),
+                MoveOrCopy::Copy => copy_file(&src_path, &dest_path, false),
+            }
+            .unwrap();
+            assert_backdated(&dest_path, 0o751, true);
+        }
     }
 
     #[test]

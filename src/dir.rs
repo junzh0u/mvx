@@ -125,6 +125,44 @@ fn ensure_dir_dest(dest: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fast path for a move to a missing `dest`: rename the whole directory at once.
+/// Returns `None` when `src` and `dest` are on different devices, so the caller merges
+/// entry by entry instead.
+fn rename_whole<F: Fn(u64)>(
+    src: &Path,
+    dest: &Path,
+    pb: &indicatif::ProgressBar,
+    batch_cb: &F,
+) -> anyhow::Result<Option<TransferStats>> {
+    if let Some(parent) = dest.parent().filter(|p| !p.exists()) {
+        fs::create_dir_all(parent)
+            .with_context(|| format!("creating parent directory '{}'", parent.display()))?;
+    }
+    match crate::rename(src, dest) {
+        Ok(()) => {
+            if !pb.is_hidden() {
+                pb.inc(collect_total_size(dest));
+                batch_cb(pb.position());
+            }
+            Ok(Some(TransferStats {
+                fast_path_dir_count: 1,
+                ..Default::default()
+            }))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            log::debug!(
+                "'{}' and '{}' are on different devices, falling back to recursive merge.",
+                src.display(),
+                dest.display(),
+            );
+            Ok(None)
+        }
+        Err(e) => {
+            Err(e).with_context(|| format!("renaming '{}' to '{}'", src.display(), dest.display()))
+        }
+    }
+}
+
 fn merge_or_copy_recursive<F: Fn(u64)>(
     src: &Path,
     dest: &Path,
@@ -133,43 +171,23 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
     batch_cb: &F,
 ) -> anyhow::Result<TransferStats> {
     ensure_dir_dest(dest)?;
-
-    // Fast path: move to non-existent dest — single rename
-    if matches!(ctx.moc, MoveOrCopy::Move) && !dest.exists() {
-        if let Some(parent) = dest.parent().filter(|p| !p.exists()) {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("creating parent directory '{}'", parent.display()))?;
-        }
-        match crate::rename(src, dest) {
-            Ok(()) => {
-                if !pb.is_hidden() {
-                    pb.inc(collect_total_size(dest));
-                    batch_cb(pb.position());
-                }
-                return Ok(TransferStats {
-                    fast_path_dir_count: 1,
-                    ..Default::default()
-                });
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
-                log::debug!(
-                    "'{}' and '{}' are on different devices, falling back to recursive merge.",
-                    src.display(),
-                    dest.display(),
-                );
-            }
-            Err(e) => {
-                return Err(e).with_context(|| {
-                    format!("renaming '{}' to '{}'", src.display(), dest.display())
-                });
-            }
-        }
+    if matches!(ctx.moc, MoveOrCopy::Move)
+        && !dest.exists()
+        && let Some(stats) = rename_whole(src, dest, pb, batch_cb)?
+    {
+        return Ok(stats);
     }
 
-    if !dest.exists() {
+    // A directory this merge creates gets the source's permissions and times once its
+    // contents are in place. Taken now, since moving entries out changes the source's.
+    let created_from = if dest.exists() {
+        None
+    } else {
+        let src_meta = fs::metadata(src).with_context(|| format!("reading '{}'", src.display()))?;
         fs::create_dir_all(dest)
             .with_context(|| format!("creating directory '{}'", dest.display()))?;
-    }
+        Some(src_meta)
+    };
 
     let mut entries: Vec<_> = fs::read_dir(src)
         .with_context(|| format!("reading directory '{}'", src.display()))?
@@ -236,6 +254,11 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             msgs.push(msg);
         }
     }
+    if let Some(src_meta) = created_from {
+        fs::File::open(dest)
+            .and_then(|dir| crate::file::copy_metadata(&src_meta, &dir))
+            .with_context(|| format!("copying permissions and times to '{}'", dest.display()))?;
+    }
     Ok(stats)
 }
 
@@ -257,8 +280,8 @@ pub(crate) fn collect_total_size(dir: &Path) -> u64 {
 mod tests {
     use super::*;
     use crate::tests::{
-        assert_error_with_msg, assert_file_copied, assert_file_moved, create_temp_file,
-        entry_names, fail_fast_paths, hidden_multi_progress, noop_ctrlc,
+        assert_backdated, assert_error_with_msg, assert_file_copied, assert_file_moved, backdate,
+        create_temp_file, entry_names, fail_fast_paths, hidden_multi_progress, noop_ctrlc,
     };
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
@@ -822,6 +845,26 @@ mod tests {
         assert_eq!(stats.fast_path_dir_count + stats.fast_path_file_count, 0);
         assert_eq!(stats.io_bytes, 30);
         assert_eq!(entry_names(&dest_dir), ["file1", "sub"]);
+    }
+
+    #[test]
+    fn merge_gives_created_dirs_the_source_mode_and_times() {
+        for (moc, errno) in [
+            (MoveOrCopy::Move, Some(libc::EXDEV)),
+            (MoveOrCopy::Copy, None),
+        ] {
+            let _fast_paths = errno.map(fail_fast_paths);
+            let src_dir = tempdir().unwrap();
+            let src_file = create_temp_file(src_dir.path(), "sub/file", "content");
+            backdate(&src_file, 0o640);
+            backdate(&src_dir.path().join("sub"), 0o750);
+            let work_dir = tempdir().unwrap();
+            let dest_dir = work_dir.path().join("dest");
+
+            merge_with_stats(src_dir.path(), &dest_dir, moc).unwrap();
+            assert_backdated(&dest_dir.join("sub"), 0o750, false);
+            assert_backdated(&dest_dir.join("sub/file"), 0o640, true);
+        }
     }
 
     #[test]

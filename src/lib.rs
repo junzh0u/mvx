@@ -619,6 +619,45 @@ pub(crate) mod tests {
         names
     }
 
+    fn secs_after_epoch(secs: u64) -> std::time::SystemTime {
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs)
+    }
+
+    /// Give the file or directory at `path` the permissions `mode` and fixed past
+    /// access and modification times, which `assert_backdated` checks for.
+    pub(crate) fn backdate(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let times = fs::FileTimes::new()
+            .set_accessed(secs_after_epoch(1_500_000_000))
+            .set_modified(secs_after_epoch(1_600_000_000));
+        fs::File::open(path).unwrap().set_times(times).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Check that `path` has the permissions `mode` and the modification time `backdate`
+    /// gives, plus its access time when `with_atime`. A directory's access time can
+    /// legitimately move: the size scan before a copy reads the source directory.
+    pub(crate) fn assert_backdated(path: &Path, mode: u32, with_atime: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = fs::metadata(path).unwrap();
+        let shown = path.display();
+        assert_eq!(meta.permissions().mode() & 0o7777, mode, "mode of {shown}");
+        let modified = meta.modified().unwrap();
+        assert_eq!(
+            modified,
+            secs_after_epoch(1_600_000_000),
+            "mtime of {shown}"
+        );
+        if with_atime {
+            let accessed = meta.accessed().unwrap();
+            assert_eq!(
+                accessed,
+                secs_after_epoch(1_500_000_000),
+                "atime of {shown}"
+            );
+        }
+    }
+
     pub(crate) fn noop_ctrlc() -> Arc<AtomicBool> {
         Arc::new(AtomicBool::new(false))
     }

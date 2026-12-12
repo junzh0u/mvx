@@ -70,6 +70,8 @@ Use `-q` to suppress progress output.
 
 Same-device moves use `rename` (instant). Same-filesystem copies use `reflink` (copy-on-write clone on APFS/Btrfs). The buffered copy fallback with progress bars only kicks in when these fast paths aren't available.
 
+Copies keep each file's permissions and access and modification times, and directories a merge creates get their source's permissions and modification time. Ownership, extended attributes and ACLs survive a rename or an APFS clone, but not a buffered copy.
+
 ### Ctrl+C Handling
 
 Press Ctrl+C once to finish the current file and stop. Press again to force exit immediately; the file being copied is discarded.

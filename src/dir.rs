@@ -18,6 +18,14 @@ pub(crate) fn same_device(src: &Path, dest: &Path) -> bool {
         return false;
     };
     std::iter::successors(Some(dest), |p| p.parent())
+        // A relative path's last ancestor is "", which stands for the current directory.
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
         .find_map(|p| fs::metadata(p).ok())
         .is_some_and(|m| m.dev() == src_dev)
 }
@@ -283,6 +291,7 @@ mod tests {
         assert_backdated, assert_error_with_msg, assert_file_copied, assert_file_moved, backdate,
         create_temp_file, entry_names, fail_fast_paths, hidden_multi_progress, noop_ctrlc,
     };
+    use serial_test::serial;
     use std::os::unix::fs::symlink;
     use tempfile::tempdir;
 
@@ -845,6 +854,17 @@ mod tests {
         assert_eq!(stats.fast_path_dir_count + stats.fast_path_file_count, 0);
         assert_eq!(stats.io_bytes, 30);
         assert_eq!(entry_names(&dest_dir), ["file1", "sub"]);
+    }
+
+    #[test]
+    #[serial]
+    fn same_device_resolves_missing_relative_dest_in_current_dir() {
+        let work_dir = tempdir().unwrap();
+        std::env::set_current_dir(&work_dir).unwrap();
+        fs::create_dir("src").unwrap();
+
+        assert!(same_device(Path::new("src"), Path::new("newname")));
+        assert!(same_device(Path::new("src"), Path::new("new/deeper")));
     }
 
     #[test]

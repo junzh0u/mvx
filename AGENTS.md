@@ -63,6 +63,6 @@ src/
 ## Testing Notes
 
 - Tests use `tempfile::tempdir()` for isolation
-- Tests marked `#[serial]` in file.rs change the working directory and must run serially
+- Tests marked `#[serial]` in file.rs and dir.rs change the working directory and must run serially
 - `tests::fail_fast_paths(libc::EXDEV)` makes `rename()` and `reflink()` fail on the current test thread, which exercises the cross-device copy fallback on a single filesystem
 - Run `cargo test -- --test-threads=1` if seeing flaky failures from parallel test execution

@@ -74,7 +74,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: for `mvx bigdir newname`, `Path::new("newname").parent()` is `Some("")`, and reading metadata for `""` fails, so `same_device` (`src/dir.rs:16`) returns false.
 - Effect: the whole tree is walked three times (`src/lib.rs:328`, `src/dir.rs:57`, `src/dir.rs:91`) and a progress bar is drawn, for what ends up as a single rename.
 - Fix: treat an empty parent as `.`.
-- Status: open.
+- Status: fixed. `same_device` reads an empty ancestor as `.`.
 
 ### 10. Reflink falls back to a normal copy in too few cases
 

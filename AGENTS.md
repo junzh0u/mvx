@@ -24,7 +24,10 @@ cargo install --path .         # Install mvx and cpx binaries
 # All checks (equivalent to CI)
 just check                     # Runs fmt, clippy, test
 just fix                       # Auto-fix formatting and clippy warnings
-just deploy-linux <host>       # Cross-compile for Linux x86_64 and scp to host
+
+# Release: bump the version, tag and push. The tag's CI run publishes to
+# crates.io and attaches Linux and macOS binaries to the GitHub release.
+cargo release <version> --execute
 ```
 
 ## Architecture

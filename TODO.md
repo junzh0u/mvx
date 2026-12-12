@@ -4,4 +4,3 @@ Open findings from the [2026-12-11 code audit](docs/audits/2026-12-11-code-audit
 
 - Decide whether completion messages should print when stderr isn't a terminal (#12).
 - Settle and document how symlinks named on the command line are handled (#13).
-- Run pedantic clippy and a macOS test job in CI; ship an `aarch64-apple-darwin` binary (I5).

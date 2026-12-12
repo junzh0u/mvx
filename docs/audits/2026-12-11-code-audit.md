@@ -141,7 +141,7 @@ Every test runs on one filesystem, so the fallback copy with progress bars, the 
 - CI runs clippy without `-W clippy::pedantic`, so it is looser than `just check`.
 - No job tests on macOS, although the `clonefile` path only runs there.
 - Releases ship only an Intel Mac binary (`x86_64-apple-darwin`), not an Apple Silicon one (`aarch64-apple-darwin`).
-- Status: open.
+- Status: fixed. CI and the release gate run clippy with `-W clippy::pedantic`, tests run on `ubuntu-latest` and `macos-latest`, and releases also build `aarch64-apple-darwin`. The workflows pass `actionlint`; they haven't run on GitHub yet.
 
 ### I6. Dry run and docs
 

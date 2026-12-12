@@ -88,7 +88,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: `let _ = fs::remove_dir` (`src/dir.rs:65`, `src/dir.rs:152`) and `filter_map(Result::ok)` over directory entries (`src/dir.rs:121`).
 - Effect: an unreadable entry is skipped, the source folder stays behind, and the run reports success.
 - Fix: propagate entry errors, and warn when a source folder that should be empty can't be removed.
-- Status: open.
+- Status: fixed. A failed directory entry now fails the merge with the directory's path. `remove_emptied_dir` warns when a moved-out source directory can't be removed, except when it is already gone (renamed whole) or still holds entries left in place and reported, such as skipped special files. `collect_total_size` still skips unreadable entries, since it only sizes the progress bar.
 
 ### 12. No completion output when stderr isn't a terminal
 

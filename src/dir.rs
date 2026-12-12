@@ -68,7 +68,7 @@ pub(crate) fn merge_or_copy<Src: AsRef<Path>, Dest: AsRef<Path>, F: Fn(u64)>(
     let stats = merge_or_copy_recursive(src, dest, ctx, &pb, &batch_cb)?;
 
     if matches!(ctx.moc, MoveOrCopy::Move) {
-        let _ = fs::remove_dir(src);
+        remove_emptied_dir(src);
     }
     pb.finish_and_clear();
 
@@ -197,10 +197,9 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
         Some(src_meta)
     };
 
-    let mut entries: Vec<_> = fs::read_dir(src)
-        .with_context(|| format!("reading directory '{}'", src.display()))?
-        .filter_map(Result::ok)
-        .collect();
+    let mut entries = fs::read_dir(src)
+        .and_then(Iterator::collect::<std::io::Result<Vec<_>>>)
+        .with_context(|| format!("reading directory '{}'", src.display()))?;
     entries.sort_by_key(fs::DirEntry::file_name);
 
     let mut stats = TransferStats::default();
@@ -233,7 +232,7 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
         if file_type.is_dir() {
             stats += merge_or_copy_recursive(&path, &dest_entry, ctx, pb, batch_cb)?;
             if matches!(ctx.moc, MoveOrCopy::Move) {
-                let _ = fs::remove_dir(&path);
+                remove_emptied_dir(&path);
             }
         } else if file_type.is_file() {
             let file_size = entry.metadata().map_or(0, |m| m.len());
@@ -268,6 +267,27 @@ fn merge_or_copy_recursive<F: Fn(u64)>(
             .with_context(|| format!("copying permissions and times to '{}'", dest.display()))?;
     }
     Ok(stats)
+}
+
+/// Remove a source directory that a move has emptied. A directory renamed away whole is
+/// already gone, and one still holding entries keeps what was left in place and already
+/// reported (such as skipped special files), so only other failures are warned about.
+fn remove_emptied_dir(dir: &Path) {
+    match fs::remove_dir(dir) {
+        Ok(()) => {}
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::DirectoryNotEmpty
+            ) =>
+        {
+            log::debug!("Leaving source directory '{}': {e}", dir.display());
+        }
+        Err(e) => log::warn!(
+            "{FAIL_MARK} Could not remove source directory '{}': {e}",
+            dir.display()
+        ),
+    }
 }
 
 /// Total size of the regular files under `dir`, without following symlinks.
@@ -865,6 +885,31 @@ mod tests {
 
         assert!(same_device(Path::new("src"), Path::new("newname")));
         assert!(same_device(Path::new("src"), Path::new("new/deeper")));
+    }
+
+    #[test]
+    fn move_succeeds_when_emptied_source_cannot_be_removed() {
+        use std::os::unix::fs::PermissionsExt;
+        // SAFETY: geteuid has no preconditions and cannot fail.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root can remove entries from a read-only directory
+        }
+        let work_dir = tempdir().unwrap();
+        let parent = work_dir.path().join("parent");
+        let src_file = create_temp_file(&parent, "src/file", "content");
+        let src_dir = parent.join("src");
+        let dest_dir = tempdir().unwrap();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+
+        let result = merge_with_stats(&src_dir, dest_dir.path(), MoveOrCopy::Move);
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).unwrap();
+
+        result.unwrap();
+        assert_file_moved(&src_file, dest_dir.path().join("file"), "content");
+        assert!(
+            src_dir.is_dir(),
+            "The emptied source stays when it can't be removed"
+        );
     }
 
     #[test]

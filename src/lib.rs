@@ -106,6 +106,20 @@ pub struct Ctx<'a> {
 }
 
 impl Ctx<'_> {
+    /// Print a completion line: above the progress bars on a terminal, or straight to
+    /// stderr when they are hidden because stderr isn't one. Quiet mode (`-q`), which
+    /// lowers logging below info, prints nothing.
+    fn print_done(&self, line: &str) -> std::io::Result<()> {
+        if !log::log_enabled!(log::Level::Info) {
+            return Ok(());
+        }
+        if self.mp.is_hidden() {
+            writeln!(std::io::stderr(), "{line}")
+        } else {
+            self.mp.println(line)
+        }
+    }
+
     /// Dim the detail text when in a batch (batch summary is the primary output).
     #[must_use]
     pub fn maybe_dim(&self, s: String) -> String {
@@ -403,15 +417,17 @@ pub fn run_batch<Src: AsRef<Path>, Srcs: AsRef<[Src]>, Dest: AsRef<Path>>(
 
         cumulative += sizes[i].unwrap_or(0);
         batch_pb.set_position(cumulative);
-        ctx.mp.println(msg)?;
+        ctx.print_done(&msg)?;
     }
     batch_pb.finish_and_clear();
 
-    batch_pb.println(format!(
-        "{} {}",
-        kind.done_arrow(),
-        ctx.done_stats(kind, batch_stats, batch_timer.elapsed()),
-    ));
+    if n > 1 {
+        ctx.print_done(&format!(
+            "{} {}",
+            kind.done_arrow(),
+            ctx.done_stats(kind, batch_stats, batch_timer.elapsed()),
+        ))?;
+    }
 
     Ok(())
 }

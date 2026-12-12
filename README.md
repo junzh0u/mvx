@@ -64,7 +64,7 @@ Cross-device operations display progress bars with transfer speed and ETA:
    1.2 GiB [========>-------------------------------]  312 MiB (  45.2 MiB/s, ETA: 00:00:21 ) file.iso -> /mnt/backup/file.iso
 ```
 
-Use `-q` to suppress progress output.
+Use `-q` to suppress progress output. When stderr isn't a terminal (a log file, cron), progress bars are hidden but each completion line still prints, without color.
 
 ### Fast Path Optimization
 

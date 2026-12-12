@@ -3,6 +3,7 @@
 use crate::{Cancelled, Ctx, FAIL_MARK, MoveOrCopy, ctrlc_flag, init_logging, run_batch};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use colored::Colorize;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
@@ -52,6 +53,7 @@ pub fn main(moc: MoveOrCopy) -> ! {
         .get_matches();
     let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
 
+    color_by_stderr();
     let mp = init_logging(cli.verbosity.log_level_filter());
     log::trace!("{cli:?}");
     let ctrlc = ctrlc_flag().unwrap_or_else(|e| fail(&e));
@@ -72,6 +74,19 @@ pub fn main(moc: MoveOrCopy) -> ! {
         }
         Err(e) => fail(&e),
     }
+}
+
+/// Decide on color by whether stderr is a terminal, since all colored output goes there;
+/// `colored` would check stdout. `CLICOLOR_FORCE`, `NO_COLOR` and `CLICOLOR=0` keep
+/// their usual meaning.
+fn color_by_stderr() {
+    let set = |name| std::env::var_os(name).is_some_and(|v| !v.is_empty() && v != "0");
+    let unset_or_on = |name| std::env::var_os(name).is_none_or(|v| v != "0");
+    let color = set("CLICOLOR_FORCE")
+        || (std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            && unset_or_on("CLICOLOR")
+            && std::io::stderr().is_terminal());
+    colored::control::set_override(color);
 }
 
 fn fail(e: &anyhow::Error) -> ! {

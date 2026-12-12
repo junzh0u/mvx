@@ -95,7 +95,7 @@ An audit of `mvx` and `cpx` at commit `d713f8d` (v0.2.10), looking for bugs and 
 - Where: completion messages go through `MultiProgress::println` (`src/lib.rs:369`), which indicatif drops when its target is hidden. Log lines already handle this case (`src/lib.rs:218`).
 - Repro: `mvx p q 2>&1 | cat` prints nothing. This may be intended, since `mv` is silent too.
 - Fix, if wanted: write completion messages directly when the progress target is hidden but the verbosity isn't quiet.
-- Status: open.
+- Status: fixed, by decision to print them. `Ctx::print_done` writes completion lines straight to stderr when the progress bars are hidden, unless `-q`. Since those lines now reach log files, `cli::main` also decides on color by whether stderr is a terminal (`colored` checks stdout), keeping `NO_COLOR`, `CLICOLOR` and `CLICOLOR_FORCE`.
 
 ### 13. Top-level symlink sources are handled inconsistently
 
